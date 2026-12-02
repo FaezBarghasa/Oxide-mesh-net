@@ -5,8 +5,13 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+authors = ["Faez Barghasa <faez.barghasa.org@gmail.com>"]
+description = "Zero-config, post-quantum-ready QUIC mesh networking in pure Rust"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/FaezBarghasa/Oxide-mesh-net"
+readme = "README.md"
+keywords = ["mesh", "quic", "networking", "vpn", "rustls"]
+categories = ["network-programming"]
 
 [workspace.dependencies]
 # Async runtime
