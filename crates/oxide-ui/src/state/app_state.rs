@@ -1,5 +1,6 @@
 //! Central reactive state container for oxide-ui
 
+use crate::components::toast::{ToastItem, ToastType};
 use crate::models::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,8 +18,10 @@ pub enum ActiveView {
 pub struct AppState {
     pub current_view: ActiveView,
     pub node_state: NodeState,
+    pub ws_status: WsConnectionStatus,
     pub is_reconnecting: bool,
     pub reconnect_attempts: u32,
+    pub cmd_palette_open: bool,
 
     // Telemetry & Metrics
     pub telemetry: TelemetrySnapshot,
@@ -41,28 +44,180 @@ pub struct AppState {
     // Identity & ACL
     pub device_auth: Option<DeviceAuthSession>,
     pub acl_rules: Vec<AclRule>,
+    pub acl_cells: Vec<AclMatrixCell>,
     pub hsm_status: HardwareSecurityStatus,
     pub acl_simulation_result: Option<String>,
 
     // Services
     pub magic_dns: MagicDnsConfig,
+    pub dns_query_result: Option<String>,
     pub drop_transfers: Vec<OxideDropTransfer>,
     pub active_ssh_sessions: Vec<OxideSshSessionInfo>,
     pub ingress_services: Vec<IngressService>,
+    pub pty_peer_id: Option<String>,
+    pub pty_lines: Vec<String>,
 
     // Audit & Debug
     pub merkle_logs: Vec<MerkleAuditLogEntry>,
+    pub verified_merkle_seqs: Vec<u64>,
     pub packet_stream: Vec<PacketStreamEntry>,
     pub packet_filter_query: String,
+
+    // Platform & Notifications
+    pub runtime_footprint: RuntimeFootprint,
+    pub toasts: Vec<ToastItem>,
+    pub next_toast_id: u64,
 }
 
 impl Default for AppState {
     fn default() -> Self {
+        #[cfg(feature = "demo-mock")]
+        {
+            Self::demo_mock()
+        }
+        #[cfg(not(feature = "demo-mock"))]
+        {
+            Self::disconnected()
+        }
+    }
+}
+
+impl AppState {
+    /// Honest initial state when no daemon telemetry has been received yet.
+    pub fn disconnected() -> Self {
+        Self {
+            current_view: ActiveView::Dashboard,
+            node_state: NodeState::Connecting,
+            ws_status: WsConnectionStatus::Connecting,
+            is_reconnecting: false,
+            reconnect_attempts: 0,
+            cmd_palette_open: false,
+            telemetry: TelemetrySnapshot {
+                ingress_bytes_sec: 0,
+                egress_bytes_sec: 0,
+                pps_in: 0,
+                pps_out: 0,
+                current_mtu: 1420,
+                overlay_ipv4: "--".to_string(),
+                overlay_ipv6: "--".to_string(),
+                active_threads: 0,
+                nat_type: NatType::Unknown,
+                throughput_history: Vec::new(),
+                latency_history: Vec::new(),
+            },
+            active_peers: Vec::new(),
+            selected_peer_diagnostics: None,
+            is_drawer_open: false,
+            exit_nodes: Vec::new(),
+            advertised_subnets: Vec::new(),
+            split_rules: Vec::new(),
+            route_test_result: None,
+            dpi_config: DpiObfuscationConfig {
+                magic_header_scramble_enabled: true,
+                custom_magic_hex: "0x4F584944".to_string(),
+                padding_min_bytes: 0,
+                padding_max_bytes: 0,
+                pre_handshake_junk_enabled: false,
+                junk_burst_count: 0,
+                junk_payload_max_bytes: 0,
+            },
+            reality_config: RealityTlsConfig {
+                enabled: false,
+                sni_target: "www.microsoft.com".to_string(),
+                server_public_key_hex: String::new(),
+                short_id_hex: String::new(),
+                diverted_probes_count: 0,
+                remote_sni_reachable: false,
+            },
+            frag_config: ClientHelloFragConfig {
+                enabled: false,
+                split_byte_offset: 5,
+                split_delay_ms: 40,
+                is_actively_splitting: false,
+            },
+            port_hop_state: PortHoppingState {
+                enabled: false,
+                port_range_start: 20000,
+                port_range_end: 60000,
+                hop_interval_secs: 30,
+                current_port: 0,
+                next_port_candidate: 0,
+                seconds_to_next_hop: 0,
+                emergency_wss_fallback_active: false,
+                enforce_wss_only: false,
+            },
+            device_auth: None,
+            acl_rules: Vec::new(),
+            acl_cells: vec![
+                AclMatrixCell { src_tag: "tag:dev".into(), dst_tag: "tag:dev".into(), is_allowed: true, rules_count: 1 },
+                AclMatrixCell { src_tag: "tag:dev".into(), dst_tag: "tag:gateway".into(), is_allowed: true, rules_count: 1 },
+                AclMatrixCell { src_tag: "tag:dev".into(), dst_tag: "tag:prod".into(), is_allowed: false, rules_count: 1 },
+                AclMatrixCell { src_tag: "tag:gateway".into(), dst_tag: "tag:dev".into(), is_allowed: true, rules_count: 1 },
+                AclMatrixCell { src_tag: "tag:gateway".into(), dst_tag: "tag:gateway".into(), is_allowed: true, rules_count: 1 },
+                AclMatrixCell { src_tag: "tag:gateway".into(), dst_tag: "tag:prod".into(), is_allowed: true, rules_count: 1 },
+                AclMatrixCell { src_tag: "tag:prod".into(), dst_tag: "tag:dev".into(), is_allowed: false, rules_count: 1 },
+                AclMatrixCell { src_tag: "tag:prod".into(), dst_tag: "tag:gateway".into(), is_allowed: true, rules_count: 1 },
+                AclMatrixCell { src_tag: "tag:prod".into(), dst_tag: "tag:prod".into(), is_allowed: true, rules_count: 1 },
+            ],
+            hsm_status: HardwareSecurityStatus {
+                hsm_type: "Awaiting daemon attestation".to_string(),
+                tpm2_bound: false,
+                cert_algo: "Ed25519 + ML-KEM-768".to_string(),
+                cert_serial: "--".to_string(),
+                expires_at: "--".to_string(),
+                coordinator_signed: false,
+            },
+            acl_simulation_result: None,
+            magic_dns: MagicDnsConfig {
+                fqdn: "unregistered.mesh.oxide".to_string(),
+                aliases: Vec::new(),
+                search_domains: vec!["mesh.oxide".to_string()],
+                doh_upstream: "1.1.1.1".to_string(),
+                is_resolution_active: false,
+            },
+            dns_query_result: None,
+            drop_transfers: Vec::new(),
+            active_ssh_sessions: Vec::new(),
+            ingress_services: Vec::new(),
+            pty_peer_id: None,
+            pty_lines: Vec::new(),
+            merkle_logs: Vec::new(),
+            verified_merkle_seqs: Vec::new(),
+            packet_stream: Vec::new(),
+            packet_filter_query: String::new(),
+            runtime_footprint: RuntimeFootprint::default(),
+            toasts: Vec::new(),
+            next_toast_id: 1,
+        }
+    }
+
+    pub fn push_toast(&mut self, title: impl Into<String>, message: impl Into<String>, r#type: ToastType) {
+        let id = self.next_toast_id;
+        self.next_toast_id = self.next_toast_id.saturating_add(1);
+        self.toasts.push(ToastItem {
+            id,
+            title: title.into(),
+            message: message.into(),
+            r#type,
+        });
+        if self.toasts.len() > 4 {
+            self.toasts.remove(0);
+        }
+    }
+
+    pub fn dismiss_toast(&mut self, id: u64) {
+        self.toasts.retain(|t| t.id != id);
+    }
+
+    /// Demo fixture state for offline UI showcase and SSR tests.
+    pub fn demo_mock() -> Self {
         Self {
             current_view: ActiveView::Dashboard,
             node_state: NodeState::Connected,
+            ws_status: WsConnectionStatus::Connected,
             is_reconnecting: false,
             reconnect_attempts: 0,
+            cmd_palette_open: false,
 
             telemetry: TelemetrySnapshot {
                 ingress_bytes_sec: 14_250_000, // 14.25 MB/s
@@ -246,6 +401,17 @@ impl Default for AppState {
                     action_allow: false,
                 },
             ],
+            acl_cells: vec![
+                AclMatrixCell { src_tag: "tag:dev".into(), dst_tag: "tag:dev".into(), is_allowed: true, rules_count: 1 },
+                AclMatrixCell { src_tag: "tag:dev".into(), dst_tag: "tag:gateway".into(), is_allowed: true, rules_count: 1 },
+                AclMatrixCell { src_tag: "tag:dev".into(), dst_tag: "tag:prod".into(), is_allowed: false, rules_count: 1 },
+                AclMatrixCell { src_tag: "tag:gateway".into(), dst_tag: "tag:dev".into(), is_allowed: true, rules_count: 1 },
+                AclMatrixCell { src_tag: "tag:gateway".into(), dst_tag: "tag:gateway".into(), is_allowed: true, rules_count: 1 },
+                AclMatrixCell { src_tag: "tag:gateway".into(), dst_tag: "tag:prod".into(), is_allowed: true, rules_count: 1 },
+                AclMatrixCell { src_tag: "tag:prod".into(), dst_tag: "tag:dev".into(), is_allowed: false, rules_count: 1 },
+                AclMatrixCell { src_tag: "tag:prod".into(), dst_tag: "tag:gateway".into(), is_allowed: true, rules_count: 1 },
+                AclMatrixCell { src_tag: "tag:prod".into(), dst_tag: "tag:prod".into(), is_allowed: true, rules_count: 1 },
+            ],
 
             hsm_status: HardwareSecurityStatus {
                 hsm_type: "TPM 2.0 (Endorsement Key Auth)".to_string(),
@@ -265,6 +431,7 @@ impl Default for AppState {
                 doh_upstream: "1.1.1.1 (Cloudflare DoH Direct)".to_string(),
                 is_resolution_active: true,
             },
+            dns_query_result: None,
 
             drop_transfers: vec![OxideDropTransfer {
                 transfer_id: "tx-492".to_string(),
@@ -296,6 +463,8 @@ impl Default for AppState {
                 acme_tls_provisioned: true,
                 requests_handled: 18_420,
             }],
+            pty_peer_id: None,
+            pty_lines: Vec::new(),
 
             merkle_logs: vec![
                 MerkleAuditLogEntry {
@@ -346,6 +515,16 @@ impl Default for AppState {
             ],
 
             packet_filter_query: String::new(),
+            runtime_footprint: RuntimeFootprint {
+                rss_bytes: 24_200_000,
+                uptime_secs: 3600,
+                wasm_bundle_bytes: 184_000,
+                build_etag: "demo-mock".to_string(),
+                tray_hooked: true,
+                notifications_enabled: true,
+            },
+            toasts: Vec::new(),
+            next_toast_id: 1,
         }
     }
 }

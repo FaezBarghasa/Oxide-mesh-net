@@ -3,6 +3,7 @@
 pub mod client;
 pub mod protocol;
 pub mod socket;
+pub mod ws_server;
 
 pub use client::IpcClient;
 pub use protocol::{
