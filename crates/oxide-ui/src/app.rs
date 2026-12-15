@@ -9,7 +9,6 @@ use crate::state::{
 use crate::theme::EMBEDDED_CSS;
 use crate::views::*;
 use dioxus::prelude::*;
-use futures_util::channel::mpsc::UnboundedSender;
 
 #[component]
 pub fn App() -> Element {
@@ -231,7 +230,7 @@ pub fn App() -> Element {
                 }
             }
 
-            CommandPalette { state, cmd_tx: cmd_tx.clone() }
+            CommandPalette { state }
             ToastContainer { toasts: app.toasts.clone() }
 
             // Mobile Bottom Navigation Bar (all 7 views reachable)

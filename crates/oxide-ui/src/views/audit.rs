@@ -2,13 +2,40 @@
 
 use crate::components::icons::*;
 use crate::components::*;
-use crate::state::AppState;
+use crate::models::ControlCommand;
+use crate::state::{AppState, dispatch_command};
 use dioxus::prelude::*;
 
 #[component]
 pub fn AuditView(state: Signal<AppState>) -> Element {
     let app = state();
-    let mut verified_row = use_signal(|| None::<u64>);
+    let cmd_tx = use_context::<Signal<Option<UnboundedSender<ControlCommand>>>>()();
+    let filter_q = app.packet_filter_query.trim().to_lowercase();
+
+    let filtered_packets: Vec<_> = app
+        .packet_stream
+        .iter()
+        .filter(|pkt| {
+            if filter_q.is_empty() {
+                return true;
+            }
+            if filter_q == "is:dropped" {
+                return pkt.is_dropped;
+            }
+            if let Some(proto) = filter_q.strip_prefix("proto:") {
+                return pkt.protocol.to_lowercase().contains(proto);
+            }
+            if let Some(dst) = filter_q.strip_prefix("dst:") {
+                return pkt.dst_ip.to_lowercase().contains(dst);
+            }
+            if let Some(src) = filter_q.strip_prefix("src:") {
+                return pkt.src_ip.to_lowercase().contains(src);
+            }
+            pkt.src_ip.to_lowercase().contains(&filter_q)
+                || pkt.dst_ip.to_lowercase().contains(&filter_q)
+                || pkt.protocol.to_lowercase().contains(&filter_q)
+        })
+        .collect();
 
     rsx! {
         div { style: "display: flex; flex-direction: column; gap: 20px;",
@@ -42,15 +69,20 @@ pub fn AuditView(state: Signal<AppState>) -> Element {
                                     td { style: "font-family: var(--font-mono); font-size: 11px;", "{entry.initiator_node_id}" }
                                     td { style: "font-family: var(--font-mono); font-size: 11px; color: var(--text-muted);", "{entry.merkle_leaf_hash}" }
                                     td {
-                                        if verified_row() == Some(entry.sequence_num) {
+                                        if app.verified_merkle_seqs.contains(&entry.sequence_num) {
                                             Badge { variant: BadgeVariant::Healthy, "ROOT HASH VERIFIED" }
                                         } else {
                                             Button {
                                                 variant: ButtonVariant::Ghost,
                                                 on_click: {
                                                     let seq = entry.sequence_num;
+                                                    let tx = cmd_tx.clone();
                                                     move |_| {
-                                                        verified_row.set(Some(seq));
+                                                        dispatch_command(&tx, ControlCommand::VerifyMerkleEntry { sequence_num: seq });
+                                                        let mut s = state.write();
+                                                        if !s.verified_merkle_seqs.contains(&seq) {
+                                                            s.verified_merkle_seqs.push(seq);
+                                                        }
                                                     }
                                                 },
                                                 IconCheck { size: 14 }
@@ -63,6 +95,7 @@ pub fn AuditView(state: Signal<AppState>) -> Element {
                         }
                     }
                 }
+            }
             }
 
             // Real-Time Packet Stream & Filter Debugger
@@ -77,6 +110,10 @@ pub fn AuditView(state: Signal<AppState>) -> Element {
                         input {
                             class: "input-text input-mono",
                             placeholder: "e.g. proto:tcp or dst:100.64.0.2 or is:dropped",
+                            value: "{app.packet_filter_query}",
+                            oninput: move |evt| {
+                                state.write().packet_filter_query = evt.value();
+                            },
                         }
                     }
 
@@ -92,7 +129,17 @@ pub fn AuditView(state: Signal<AppState>) -> Element {
                             }
                         }
                         tbody {
-                            for pkt in app.packet_stream.iter() {
+                            if filtered_packets.is_empty() {
+                                tr {
+                                    td { colspan: "6",
+                                        EmptyState {
+                                            title: "No Matching Packets".to_string(),
+                                            description: "Adjust your filter expression or wait for live TUN traffic.".to_string(),
+                                        }
+                                    }
+                                }
+                            } else {
+                                for pkt in filtered_packets.into_iter() {
                                 tr { key: "{pkt.timestamp_us}",
                                     td { style: "font-family: var(--font-mono); font-size: 11px; color: var(--text-muted);", "{pkt.timestamp_us}" }
                                     td {

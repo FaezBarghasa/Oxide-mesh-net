@@ -4,4 +4,4 @@ pub mod app_state;
 pub mod ipc;
 
 pub use app_state::{ActiveView, AppState};
-pub use ipc::{IpcBridgeConfig, StateReconciler};
+pub use ipc::{IpcBridgeConfig, StateReconciler, create_command_channel, dispatch_command};

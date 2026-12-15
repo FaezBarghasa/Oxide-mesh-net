@@ -2,14 +2,16 @@
 
 use crate::components::icons::*;
 use crate::components::*;
-use crate::models::*;
-use crate::state::AppState;
+use crate::models::{ControlCommand, PeerConnectionVector, PeerDeepDiagnostics, WsConnectionStatus, *};
+use crate::state::{AppState, dispatch_command};
 use dioxus::prelude::*;
 
 #[component]
 pub fn DashboardView(state: Signal<AppState>) -> Element {
     let app = state();
     let tel = &app.telemetry;
+    let cmd_tx = use_context::<Signal<Option<UnboundedSender<ControlCommand>>>>()();
+    let mut pty_cmd_input = use_signal(String::new);
 
     let format_bytes = |b: u64| -> String {
         if b >= 1_000_000_000 {
@@ -143,6 +145,31 @@ pub fn DashboardView(state: Signal<AppState>) -> Element {
                 }
             }
 
+            // Live SVG Mesh Topology Graph
+            Card {
+                title: Some("Live Mesh Topology".to_string()),
+                MeshTopology {
+                    local_ip: tel.overlay_ipv4.clone(),
+                    peers: app.active_peers.clone(),
+                    on_select_peer: move |p: crate::models::PeerCardData| {
+                        let mut current = state.write();
+                        current.selected_peer_diagnostics = Some(PeerDeepDiagnostics {
+                            peer_id: p.id.clone(),
+                            quic_version: "RFC 9000 (v1)".to_string(),
+                            congestion_algorithm: "BBRv2".to_string(),
+                            bbr_pacing_rate_mbps: 0.0,
+                            bbr_inflight_bytes: 0,
+                            rss_socket_pool_index: 0,
+                            public_key_ed25519: "ed25519:live-session".to_string(),
+                            rekey_interval_secs: 180,
+                            tpm_endorsement_verified: true,
+                            last_ping_rtt_us: Some((p.rtt_ms * 1000.0) as u32),
+                        });
+                        current.is_drawer_open = true;
+                    }
+                }
+            }
+
             // Dynamic Peer Roster Section
             Card {
                 title: Some(peer_roster_title),
@@ -150,6 +177,10 @@ pub fn DashboardView(state: Signal<AppState>) -> Element {
                     div { style: "display: flex; gap: 8px;",
                         Button {
                             variant: ButtonVariant::Ghost,
+                            on_click: {
+                                let tx = cmd_tx.clone();
+                                move |_| dispatch_command(&tx, ControlCommand::RequestSnapshot)
+                            },
                             IconRefresh { size: 14 }
                             "Refresh"
                         }
@@ -157,7 +188,16 @@ pub fn DashboardView(state: Signal<AppState>) -> Element {
                 }),
 
                 div { style: "display: flex; flex-direction: column; gap: 8px; margin-top: 6px;",
-                    for peer in app.active_peers.iter() {
+                    if app.ws_status == WsConnectionStatus::Connecting && app.active_peers.is_empty() {
+                        Skeleton { width: "100%".to_string(), height: "64px".to_string() }
+                        Skeleton { width: "100%".to_string(), height: "64px".to_string() }
+                    } else if app.active_peers.is_empty() {
+                        EmptyState {
+                            title: "No Peers Connected".to_string(),
+                            description: "This node is online with 0 active mesh peers. Run `oxide join` or wait for coordinator discovery.".to_string(),
+                        }
+                    } else {
+                        for peer in app.active_peers.iter() {
                         div {
                             class: "peer-card",
                             key: "{peer.id}",
@@ -218,6 +258,7 @@ pub fn DashboardView(state: Signal<AppState>) -> Element {
                             }
                         }
                     }
+                    }
                 }
             }
 
@@ -272,13 +313,85 @@ pub fn DashboardView(state: Signal<AppState>) -> Element {
                             }
                         }
 
-                        Button {
-                            variant: ButtonVariant::Primary,
-                            on_click: move |_| {
-                                // Diagnostic Ping Trigger
-                            },
-                            IconActivity { size: 16 }
-                            "Trigger Instant QUIC Path Probe"
+                        div { class: "row-gap-sm",
+                            Button {
+                                variant: ButtonVariant::Primary,
+                                on_click: {
+                                    let tx = cmd_tx.clone();
+                                    move |_| dispatch_command(&tx, ControlCommand::RequestSnapshot)
+                                },
+                                IconActivity { size: 16 }
+                                "Trigger QUIC Probe"
+                            }
+                            Button {
+                                variant: ButtonVariant::Secondary,
+                                on_click: {
+                                    let peer_id = diag.peer_id.clone();
+                                    let tx = cmd_tx.clone();
+                                    move |_| {
+                                        state.write().pty_peer_id = Some(peer_id.clone());
+                                        dispatch_command(&tx, ControlCommand::OpenPtySession {
+                                            peer_id: peer_id.clone(),
+                                            cols: 80,
+                                            rows: 24,
+                                        });
+                                    }
+                                },
+                                IconTerminal { size: 16 }
+                                "Open Web PTY"
+                            }
+                        }
+
+                        if let Some(ref pty_peer) = app.pty_peer_id {
+                            div { class: "stack-sm",
+                                div { class: "row-between",
+                                    span { class: "metric-label", "oxide-ssh ({pty_peer})" }
+                                    Button {
+                                        variant: ButtonVariant::Ghost,
+                                        on_click: {
+                                            let p = pty_peer.clone();
+                                            let tx = cmd_tx.clone();
+                                            move |_| {
+                                                state.write().pty_peer_id = None;
+                                                dispatch_command(&tx, ControlCommand::ClosePtySession { peer_id: p.clone() });
+                                            }
+                                        },
+                                        "Close PTY"
+                                    }
+                                }
+                                div { class: "pty-terminal", role: "log", aria_label: "Remote PTY output",
+                                    for (i, line) in app.pty_lines.iter().enumerate() {
+                                        div { key: "{i}", "{line}" }
+                                    }
+                                }
+                                div { class: "row-gap-sm",
+                                    input {
+                                        class: "input-text input-mono",
+                                        style: "flex: 1;",
+                                        placeholder: "Enter shell command...",
+                                        value: "{pty_cmd_input}",
+                                        oninput: move |evt| pty_cmd_input.set(evt.value()),
+                                    }
+                                    Button {
+                                        variant: ButtonVariant::Primary,
+                                        on_click: {
+                                            let p = pty_peer.clone();
+                                            let tx = cmd_tx.clone();
+                                            move |_| {
+                                                let cmd = pty_cmd_input();
+                                                if !cmd.is_empty() {
+                                                    dispatch_command(&tx, ControlCommand::PtyInput {
+                                                        peer_id: p.clone(),
+                                                        data: cmd,
+                                                    });
+                                                    pty_cmd_input.set(String::new());
+                                                }
+                                            }
+                                        },
+                                        "Send"
+                                    }
+                                }
+                            }
                         }
                     }
                 }

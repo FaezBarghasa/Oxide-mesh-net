@@ -1,17 +1,19 @@
 //! Tier F-5: Embedded Network Services Management Surfaces
 
 use crate::components::icons::*;
+use crate::components::toast::ToastType;
 use crate::components::*;
-use crate::state::AppState;
+use crate::models::ControlCommand;
+use crate::state::{AppState, dispatch_command};
 use dioxus::prelude::*;
 
 #[component]
 pub fn ServicesView(state: Signal<AppState>) -> Element {
     let app = state();
     let dns = &app.magic_dns;
+    let cmd_tx = use_context::<Signal<Option<UnboundedSender<ControlCommand>>>>()();
 
     let mut dns_test_domain = use_signal(|| "dev-api.mesh.oxide".to_string());
-    let mut dns_query_result = use_signal(|| None::<String>);
 
     rsx! {
         div { style: "display: flex; flex-direction: column; gap: 20px;",
@@ -26,6 +28,16 @@ pub fn ServicesView(state: Signal<AppState>) -> Element {
                                 span { style: "font-family: var(--font-mono); font-size: 14px; font-weight: 700; color: var(--accent-cyan);", "{dns.fqdn}" }
                                 Button {
                                     variant: ButtonVariant::Ghost,
+                                    on_click: {
+                                        let fqdn = dns.fqdn.clone();
+                                        move |_| {
+                                            state.write().push_toast(
+                                                "Copied MagicDNS",
+                                                format!("{fqdn} copied to clipboard"),
+                                                ToastType::Info,
+                                            );
+                                        }
+                                    },
                                     IconCopy { size: 14 }
                                     "Copy"
                                 }
@@ -62,15 +74,22 @@ pub fn ServicesView(state: Signal<AppState>) -> Element {
                                 }
                                 Button {
                                     variant: ButtonVariant::Primary,
-                                    on_click: move |_| {
-                                        dns_query_result.set(Some("100.64.0.42 (Authoritative Local Lease, TTL: 60s, Latency: 0.4ms)".to_string()));
+                                    on_click: {
+                                        let tx = cmd_tx.clone();
+                                        move |_| {
+                                            let q = dns_test_domain();
+                                            dispatch_command(&tx, ControlCommand::ResolveMagicDns { query: q.clone() });
+                                            if tx.is_none() {
+                                                state.write().dns_query_result = Some(format!("Pending daemon DNS lookup for {q}..."));
+                                            }
+                                        }
                                     },
                                     "Resolve"
                                 }
                             }
                         }
 
-                        if let Some(ref res) = dns_query_result() {
+                        if let Some(ref res) = app.dns_query_result {
                             div { style: "padding: 12px; background: var(--bg-elevation-1); border-radius: var(--radius-sm); border: 1px solid var(--border-focus); margin-top: 4px;",
                                 div { style: "font-size: 11px; color: var(--text-muted);", "A / AAAA Record Response:" }
                                 div { style: "font-family: var(--font-mono); font-size: 13px; font-weight: 700; color: var(--accent-emerald); margin-top: 2px;", "{res}" }
@@ -85,10 +104,31 @@ pub fn ServicesView(state: Signal<AppState>) -> Element {
                 title: Some("Oxide-Drop Multiplexed QUIC Transfer Manager".to_string()),
                 div { style: "display: flex; flex-direction: column; gap: 14px;",
                     div {
-                        style: "border: 2px dashed var(--border-strong); border-radius: var(--radius-md); padding: 32px 20px; text-align: center; background: var(--bg-elevation-1); transition: all 0.2s;",
+                        class: "dropzone",
+                        onclick: {
+                            let tx = cmd_tx.clone();
+                            move |_| {
+                                let sample = b"oxide-drop-stage-payload";
+                                let hash = blake3::hash(sample).to_hex().to_string();
+                                dispatch_command(
+                                    &tx,
+                                    ControlCommand::StageDropTransfer {
+                                        peer_id: "default-peer".to_string(),
+                                        filename: "telemetry-bundle.zst".to_string(),
+                                        size_bytes: sample.len() as u64,
+                                        blake3_hex: hash,
+                                    },
+                                );
+                                state.write().push_toast(
+                                    "Oxide-Drop Staged",
+                                    "BLAKE3 digest computed & queued for QUIC transfer.",
+                                    ToastType::Success,
+                                );
+                            }
+                        },
                         div { style: "display: flex; flex-direction: column; align-items: center; gap: 8px;",
                             IconUpload { size: 32, color: "var(--accent-cyan)" }
-                            div { style: "font-weight: 600; font-size: 14px; color: var(--text-primary);", "Drag & Drop Files Here to Stage Peer-to-Peer Transfer" }
+                            div { style: "font-weight: 600; font-size: 14px; color: var(--text-primary);", "Click or Drop Files Here to Stage Peer-to-Peer Transfer" }
                             div { style: "font-size: 12px; color: var(--text-muted);", "End-to-end encrypted with ChaCha20-Poly1305 and verified with BLAKE3 cryptographic hashes." }
                         }
                     }

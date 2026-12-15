@@ -465,6 +465,7 @@ impl AppState {
             }],
             pty_peer_id: None,
             pty_lines: Vec::new(),
+            verified_merkle_seqs: Vec::new(),
 
             merkle_logs: vec![
                 MerkleAuditLogEntry {

@@ -165,4 +165,45 @@ impl IpcClient {
             _ => Err(Error::new(ErrorKind::InvalidData, "Unexpected response")),
         }
     }
+
+    /// Initialize an Oxide-SSH PTY session
+    pub async fn ssh_start(&mut self, target: String) -> Result<String, std::io::Error> {
+        match self.send(&IpcRequest::SshStart { target }).await? {
+            IpcResponse::Success { message } => Ok(message),
+            IpcResponse::Error { error } => Err(Error::other(error)),
+            _ => Err(Error::new(ErrorKind::InvalidData, "Unexpected response")),
+        }
+    }
+
+    /// Queue a BLAKE3-verified Oxide-Drop file transfer
+    pub async fn drop_send(
+        &mut self,
+        target: String,
+        filename: String,
+        size_bytes: u64,
+        blake3_hex: String,
+    ) -> Result<String, std::io::Error> {
+        match self
+            .send(&IpcRequest::DropSend {
+                target,
+                filename,
+                size_bytes,
+                blake3_hex,
+            })
+            .await?
+        {
+            IpcResponse::Success { message } => Ok(message),
+            IpcResponse::Error { error } => Err(Error::other(error)),
+            _ => Err(Error::new(ErrorKind::InvalidData, "Unexpected response")),
+        }
+    }
+
+    /// Resolve a domain via daemon MagicDNS
+    pub async fn resolve_dns(&mut self, query: String) -> Result<String, std::io::Error> {
+        match self.send(&IpcRequest::ResolveDns { query }).await? {
+            IpcResponse::Success { message } => Ok(message),
+            IpcResponse::Error { error } => Err(Error::other(error)),
+            _ => Err(Error::new(ErrorKind::InvalidData, "Unexpected response")),
+        }
+    }
 }

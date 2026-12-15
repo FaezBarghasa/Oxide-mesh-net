@@ -4,7 +4,6 @@ use crate::components::icons::{IconActivity, IconChevronRight, IconGlobe, IconLo
 use crate::models::ControlCommand;
 use crate::state::{ActiveView, AppState, dispatch_command};
 use dioxus::prelude::*;
-use futures_util::channel::mpsc::UnboundedSender;
 
 #[derive(Clone, PartialEq)]
 struct PaletteEntry {
@@ -23,15 +22,71 @@ enum PaletteAction {
     InspectPeer(String),
 }
 
-#[component]
-pub fn CommandPalette(
+fn execute_palette_action(
     mut state: Signal<AppState>,
-    cmd_tx: Option<UnboundedSender<ControlCommand>>,
-) -> Element {
+    cmd_tx: &Option<UnboundedSender<ControlCommand>>,
+    action: &PaletteAction,
+) {
+    let mut s = state.write();
+    s.cmd_palette_open = false;
+    match action {
+        PaletteAction::Navigate(v) => s.current_view = *v,
+        PaletteAction::ToggleWss => {
+            let next = !s.port_hop_state.emergency_wss_fallback_active;
+            s.port_hop_state.emergency_wss_fallback_active = next;
+            let sni = s.reality_config.sni_target.clone();
+            let reality = s.reality_config.enabled;
+            let pad = s.dpi_config.padding_max_bytes;
+            dispatch_command(
+                cmd_tx,
+                ControlCommand::SetObfuscation {
+                    emergency_wss: next,
+                    reality_enabled: reality,
+                    sni_target: sni,
+                    padding_max_bytes: pad,
+                },
+            );
+        }
+        PaletteAction::ClearExitNode => {
+            for e in &mut s.exit_nodes {
+                e.is_active = false;
+            }
+            dispatch_command(
+                cmd_tx,
+                ControlCommand::SetExitNode {
+                    node_id: None,
+                    allow_lan: true,
+                },
+            );
+        }
+        PaletteAction::InspectPeer(peer_id) => {
+            if let Some(peer) = s.active_peers.iter().find(|p| &p.id == peer_id).cloned() {
+                s.current_view = ActiveView::Dashboard;
+                s.is_drawer_open = true;
+                s.selected_peer_diagnostics = Some(crate::models::PeerDeepDiagnostics {
+                    peer_id: peer.id.clone(),
+                    quic_version: "RFC 9000 (v1)".to_string(),
+                    congestion_algorithm: "BBRv2".to_string(),
+                    bbr_pacing_rate_mbps: 0.0,
+                    bbr_inflight_bytes: 0,
+                    rss_socket_pool_index: 0,
+                    public_key_ed25519: "ed25519:live-session".to_string(),
+                    rekey_interval_secs: 180,
+                    tpm_endorsement_verified: true,
+                    last_ping_rtt_us: Some((peer.rtt_ms * 1000.0) as u32),
+                });
+            }
+        }
+    }
+}
+
+#[component]
+pub fn CommandPalette(mut state: Signal<AppState>) -> Element {
     let app = state();
     if !app.cmd_palette_open {
         return rsx! {};
     }
+    let cmd_tx = use_context::<Signal<Option<UnboundedSender<ControlCommand>>>>()();
 
     let mut query = use_signal(String::new);
     let mut active_idx = use_signal(|| 0usize);
@@ -125,60 +180,6 @@ pub fn CommandPalette(
     let count = filtered.len();
     let current_idx = if count == 0 { 0 } else { active_idx().min(count - 1) };
 
-    let mut execute_entry = move |entry: &PaletteEntry| {
-        let mut s = state.write();
-        s.cmd_palette_open = false;
-        match &entry.action {
-            PaletteAction::Navigate(v) => s.current_view = *v,
-            PaletteAction::ToggleWss => {
-                let next = !s.port_hop_state.emergency_wss_fallback_active;
-                s.port_hop_state.emergency_wss_fallback_active = next;
-                let sni = s.reality_config.sni_target.clone();
-                let reality = s.reality_config.enabled;
-                let pad = s.dpi_config.padding_max_bytes;
-                dispatch_command(
-                    &cmd_tx,
-                    ControlCommand::SetObfuscation {
-                        emergency_wss: next,
-                        reality_enabled: reality,
-                        sni_target: sni,
-                        padding_max_bytes: pad,
-                    },
-                );
-            }
-            PaletteAction::ClearExitNode => {
-                for e in &mut s.exit_nodes {
-                    e.is_active = false;
-                }
-                dispatch_command(
-                    &cmd_tx,
-                    ControlCommand::SetExitNode {
-                        node_id: None,
-                        allow_lan: true,
-                    },
-                );
-            }
-            PaletteAction::InspectPeer(peer_id) => {
-                if let Some(peer) = s.active_peers.iter().find(|p| &p.id == peer_id).cloned() {
-                    s.current_view = ActiveView::Dashboard;
-                    s.is_drawer_open = true;
-                    s.selected_peer_diagnostics = Some(crate::models::PeerDeepDiagnostics {
-                        peer_id: peer.id.clone(),
-                        quic_version: "RFC 9000 (v1)".to_string(),
-                        congestion_algorithm: "BBRv2".to_string(),
-                        bbr_pacing_rate_mbps: 0.0,
-                        bbr_inflight_bytes: 0,
-                        rss_socket_pool_index: 0,
-                        public_key_ed25519: "ed25519:live-session".to_string(),
-                        rekey_interval_secs: 180,
-                        tpm_endorsement_verified: true,
-                        last_ping_rtt_us: Some((peer.rtt_ms * 1000.0) as u32),
-                    });
-                }
-            }
-        }
-    };
-
     rsx! {
         div {
             class: "cmd-backdrop",
@@ -202,7 +203,7 @@ pub fn CommandPalette(
                         }
                         Key::Enter => {
                             if let Some(item) = filtered.get(current_idx) {
-                                execute_entry(item);
+                                execute_palette_action(state, &cmd_tx, &item.action);
                             }
                         }
                         _ => {}
@@ -238,8 +239,9 @@ pub fn CommandPalette(
                                 aria_selected: if idx == current_idx { "true" } else { "false" },
                                 class: if idx == current_idx { "cmd-item cmd-item--active" } else { "cmd-item" },
                                 onclick: {
-                                    let entry = item.clone();
-                                    move |_| execute_entry(&entry)
+                                    let action = item.action.clone();
+                                    let tx = cmd_tx.clone();
+                                    move |_| execute_palette_action(state, &tx, &action)
                                 },
                                 div { class: "row-gap-sm",
                                     match item.category {

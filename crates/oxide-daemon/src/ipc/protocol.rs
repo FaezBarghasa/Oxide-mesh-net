@@ -22,6 +22,14 @@ pub enum IpcRequest {
     ListVhostRoutes,
     Serve { port: u16, alias: Option<String> },
     Funnel { port: u16, hostname: Option<String> },
+    SshStart { target: String },
+    DropSend {
+        target: String,
+        filename: String,
+        size_bytes: u64,
+        blake3_hex: String,
+    },
+    ResolveDns { query: String },
 }
 
 /// Response messages returned from Daemon to CLI

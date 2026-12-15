@@ -2,13 +2,15 @@
 
 use crate::components::icons::*;
 use crate::components::*;
-use crate::models::*;
-use crate::state::AppState;
+use crate::models::{ControlCommand, *};
+use crate::state::{AppState, dispatch_command};
 use dioxus::prelude::*;
 
 #[component]
 pub fn RoutingView(state: Signal<AppState>) -> Element {
     let app = state();
+    let cmd_tx = use_context::<Signal<Option<UnboundedSender<ControlCommand>>>>()();
+    let mut allow_lan = use_signal(|| true);
     let mut cidr_input = use_signal(|| "192.168.10.0/24".to_string());
     let mut test_query = use_signal(|| "104.244.42.1".to_string());
 
@@ -58,11 +60,23 @@ pub fn RoutingView(state: Signal<AppState>) -> Element {
                                     variant: if exit.is_active { ButtonVariant::Primary } else { ButtonVariant::Secondary },
                                     on_click: {
                                         let id = exit.id.clone();
+                                        let tx = cmd_tx.clone();
                                         move |_| {
+                                            let mut selected: Option<String> = None;
                                             let mut current = state.write();
                                             for e in current.exit_nodes.iter_mut() {
                                                 e.is_active = (e.id == id) && !e.is_active;
+                                                if e.is_active {
+                                                    selected = Some(e.id.clone());
+                                                }
                                             }
+                                            dispatch_command(
+                                                &tx,
+                                                ControlCommand::SetExitNode {
+                                                    node_id: selected,
+                                                    allow_lan: allow_lan(),
+                                                },
+                                            );
                                         }
                                     },
                                     if exit.is_active { "Active" } else { "Use as Exit Node" }
@@ -77,8 +91,15 @@ pub fn RoutingView(state: Signal<AppState>) -> Element {
                             div { style: "font-size: 12px; color: var(--text-secondary); margin-top: 2px;", "Preserve direct access to local printers, NAS, and LAN devices while exit node is engaged." }
                         }
                         Toggle {
-                            checked: true,
-                            on_toggle: |_| {}
+                            checked: allow_lan(),
+                            on_toggle: {
+                                let tx = cmd_tx.clone();
+                                move |val| {
+                                    allow_lan.set(val);
+                                    let active = state().exit_nodes.iter().find(|e| e.is_active).map(|e| e.id.clone());
+                                    dispatch_command(&tx, ControlCommand::SetExitNode { node_id: active, allow_lan: val });
+                                }
+                            }
                         }
                     }
                 }

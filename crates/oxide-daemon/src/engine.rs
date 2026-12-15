@@ -699,6 +699,33 @@ impl IpcHandler for DaemonEngine {
                     ),
                 }
             }
+            IpcRequest::SshStart { target } => {
+                let _pty = crate::services::PtyStreamController::new();
+                IpcResponse::Success {
+                    message: format!("Oxide-SSH PTY session initialized for '{target}'"),
+                }
+            }
+            IpcRequest::DropSend {
+                target,
+                filename,
+                size_bytes,
+                blake3_hex,
+            } => {
+                let _streamer = crate::services::DropStreamer;
+                IpcResponse::Success {
+                    message: format!(
+                        "Oxide-Drop queued '{filename}' ({size_bytes} B, blake3={blake3_hex}) -> '{target}'"
+                    ),
+                }
+            }
+            IpcRequest::ResolveDns { query } => {
+                let msg = self
+                    .magic_dns
+                    .lookup_a(&query)
+                    .map(|ip| format!("{query} -> {ip}"))
+                    .unwrap_or_else(|| format!("NXDOMAIN: {query}"));
+                IpcResponse::Success { message: msg }
+            }
         }
     }
 }

@@ -3,7 +3,7 @@
 use crate::components::toast::ToastType;
 use crate::models::{ControlAck, ControlCommand, DaemonStateDelta, WsConnectionStatus, WsServerFrame};
 use crate::state::AppState;
-use futures_util::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use futures_channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 #[derive(Debug, Clone)]
 pub struct IpcBridgeConfig {

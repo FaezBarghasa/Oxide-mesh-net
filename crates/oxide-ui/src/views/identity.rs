@@ -2,7 +2,8 @@
 
 use crate::components::icons::*;
 use crate::components::*;
-use crate::state::AppState;
+use crate::models::ControlCommand;
+use crate::state::{AppState, dispatch_command};
 use dioxus::prelude::*;
 
 #[component]
@@ -10,6 +11,7 @@ pub fn IdentityView(state: Signal<AppState>) -> Element {
     let app = state();
     let auth = &app.device_auth;
     let hsm = &app.hsm_status;
+    let cmd_tx = use_context::<Signal<Option<UnboundedSender<ControlCommand>>>>()();
 
     let mut sim_src = use_signal(|| "tag:dev".to_string());
     let mut sim_dst = use_signal(|| "tag:gateway".to_string());
@@ -104,9 +106,45 @@ pub fn IdentityView(state: Signal<AppState>) -> Element {
                                         "{src}"
                                     }
                                     for dst in tags.iter() {
-                                        div {
-                                            class: if (src == &"tag:admin") || (src == &"tag:dev" && dst == &"tag:gateway") || (src == dst) { "matrix-cell matrix-allow" } else { "matrix-cell matrix-deny" },
-                                            if (src == &"tag:admin") || (src == &"tag:dev" && dst == &"tag:gateway") || (src == dst) { "ALLOW" } else { "DENY" }
+                                        {
+                                            let cell_allowed = app
+                                                .acl_cells
+                                                .iter()
+                                                .find(|c| c.src_tag == *src && c.dst_tag == *dst)
+                                                .map(|c| c.is_allowed)
+                                                .unwrap_or_else(|| (src == &"tag:admin") || (src == &"tag:dev" && dst == &"tag:gateway") || (src == dst));
+                                            let s_tag = (*src).to_string();
+                                            let d_tag = (*dst).to_string();
+                                            let tx = cmd_tx.clone();
+                                            rsx! {
+                                                button {
+                                                    r#type: "button",
+                                                    class: if cell_allowed { "matrix-cell matrix-allow" } else { "matrix-cell matrix-deny" },
+                                                    aria_label: "Toggle ACL {s_tag} to {d_tag}",
+                                                    onclick: move |_| {
+                                                        let next = !cell_allowed;
+                                                        {
+                                                            let mut st = state.write();
+                                                            if let Some(cell) = st.acl_cells.iter_mut().find(|c| c.src_tag == s_tag && c.dst_tag == d_tag) {
+                                                                cell.is_allowed = next;
+                                                            } else {
+                                                                st.acl_cells.push(crate::models::AclMatrixCell {
+                                                                    src_tag: s_tag.clone(),
+                                                                    dst_tag: d_tag.clone(),
+                                                                    is_allowed: next,
+                                                                    rules_count: 1,
+                                                                });
+                                                            }
+                                                        }
+                                                        dispatch_command(&tx, ControlCommand::UpdateAclRule {
+                                                            src_tag: s_tag.clone(),
+                                                            dst_tag: d_tag.clone(),
+                                                            is_allowed: next,
+                                                        });
+                                                    },
+                                                    if cell_allowed { "ALLOW" } else { "DENY" }
+                                                }
+                                            }
                                         }
                                     }
                                 }

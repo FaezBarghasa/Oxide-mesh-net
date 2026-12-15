@@ -483,18 +483,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("  Private Key:        /var/lib/oxide/certs/{}.key", domain);
         }
         Commands::Ssh { target } => {
-            println!(
-                "Connecting to mesh peer '{}' via Oxide-SSH (ChaCha20-Poly1305 / Ed25519)...",
-                target
-            );
-            println!("Terminal session started.");
+            let res = client.ssh_start(target).await?;
+            println!("{res}");
         }
         Commands::Drop { target, file } => {
-            println!(
-                "Streaming file '{:?}' to peer '{}' with Blake3 verification...",
-                file, target
-            );
-            println!("File transfer complete (100% verified).");
+            let bytes = std::fs::read(&file)?;
+            let digest = blake3::hash(&bytes).to_hex().to_string();
+            let filename = file
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("payload.bin")
+                .to_string();
+            let res = client
+                .drop_send(target, filename, bytes.len() as u64, digest)
+                .await?;
+            println!("{res}");
         }
         Commands::Acl(AclCommand { action }) => match action {
             AclSubcommands::Reload { file } => {

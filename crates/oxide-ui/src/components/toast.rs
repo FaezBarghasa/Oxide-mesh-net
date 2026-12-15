@@ -3,7 +3,7 @@
 use crate::components::icons::{IconAlert, IconCheck, IconShield};
 use dioxus::prelude::*;
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToastType {
     Info,
     Success,
@@ -11,7 +11,7 @@ pub enum ToastType {
     Error,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToastItem {
     pub id: u64,
     pub title: String,
