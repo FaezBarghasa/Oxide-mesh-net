@@ -109,7 +109,7 @@ pub fn CommandPalette(
     for peer in &app.active_peers {
         entries.push(PaletteEntry {
             id: "peer",
-            label: format!("Inspect peer {} ({})", peer.hostname, peer.overlay_ipv4),
+            label: format!("Inspect peer {} ({})", peer.hostname, peer.overlay_ip),
             shortcut: "PEER",
             category: "Peer",
             action: PaletteAction::InspectPeer(peer.id.clone()),
@@ -164,13 +164,15 @@ pub fn CommandPalette(
                     s.is_drawer_open = true;
                     s.selected_peer_diagnostics = Some(crate::models::PeerDeepDiagnostics {
                         peer_id: peer.id.clone(),
-                        public_key_hex: "ed25519:live-session".to_string(),
-                        negotiated_cipher: "Noise_IK + ML-KEM-768 / ChaCha20-Poly1305".to_string(),
-                        nat_hole_punch_attempts: 1,
-                        dplpmtud_confirmed_mtu: s.telemetry.current_mtu,
-                        packet_loss_rate: 0.0,
-                        jitter_ms: 0.4,
-                        last_handshake_secs_ago: 2,
+                        quic_version: "RFC 9000 (v1)".to_string(),
+                        congestion_algorithm: "BBRv2".to_string(),
+                        bbr_pacing_rate_mbps: 0.0,
+                        bbr_inflight_bytes: 0,
+                        rss_socket_pool_index: 0,
+                        public_key_ed25519: "ed25519:live-session".to_string(),
+                        rekey_interval_secs: 180,
+                        tpm_endorsement_verified: true,
+                        last_ping_rtt_us: Some((peer.rtt_ms * 1000.0) as u32),
                     });
                 }
             }

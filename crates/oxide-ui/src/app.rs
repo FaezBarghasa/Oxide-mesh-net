@@ -2,22 +2,64 @@
 
 use crate::components::icons::*;
 use crate::components::*;
-use crate::models::NodeState;
-use crate::state::{ActiveView, AppState};
+use crate::models::{ControlCommand, NodeState, WsConnectionStatus};
+use crate::state::{
+    ActiveView, AppState, IpcBridgeConfig, create_command_channel, dispatch_command,
+};
 use crate::theme::EMBEDDED_CSS;
 use crate::views::*;
 use dioxus::prelude::*;
+use futures_util::channel::mpsc::UnboundedSender;
 
 #[component]
 pub fn App() -> Element {
     let mut state = use_signal(AppState::default);
+
+    let cmd_tx_hook: Signal<Option<UnboundedSender<ControlCommand>>> = use_signal(|| None);
+    let mut cmd_tx_sig = cmd_tx_hook;
+    use_context_provider(|| cmd_tx_hook);
+
+    use_hook(move || {
+        let (tx, _rx) = create_command_channel();
+        cmd_tx_sig.set(Some(tx));
+        #[cfg(all(
+            not(target_arch = "wasm32"),
+            not(feature = "demo-mock"),
+            any(feature = "desktop", feature = "server")
+        ))]
+        {
+            spawn(async move {
+                crate::state::ipc::run_ws_bridge(state, _rx, IpcBridgeConfig::default()).await;
+            });
+        }
+    });
+
     let app = state();
+    let cmd_tx = cmd_tx_hook();
 
     rsx! {
         // Embedded zero-bloat hardware accelerated design token CSS
         style { "{EMBEDDED_CSS}" }
 
-        div { class: "app-shell",
+        div {
+            class: "app-shell",
+            tabindex: "-1",
+            onkeydown: move |evt| {
+                let mods = evt.modifiers();
+                let is_k = matches!(evt.key(), Key::Character(ref c) if c.eq_ignore_ascii_case("k"));
+                if is_k && (mods.meta() || mods.ctrl()) {
+                    evt.prevent_default();
+                    let next = !state().cmd_palette_open;
+                    state.write().cmd_palette_open = next;
+                } else if evt.key() == Key::Escape {
+                    let mut s = state.write();
+                    if s.cmd_palette_open {
+                        s.cmd_palette_open = false;
+                    } else if s.is_drawer_open {
+                        s.is_drawer_open = false;
+                    }
+                }
+            },
             // App Header
             header { class: "app-header",
                 div { class: "brand-section",
@@ -29,20 +71,37 @@ pub fn App() -> Element {
                 }
 
                 div { class: "header-telemetry",
-                    div { style: "display: flex; align-items: center; gap: 8px;",
+                    button {
+                        r#type: "button",
+                        class: "btn btn-ghost",
+                        style: "padding: 5px 10px; font-size: 12px;",
+                        aria_label: "Open command palette",
+                        onclick: move |_| state.write().cmd_palette_open = true,
+                        span { "Search / Commands" }
+                        span { class: "cmd-kbd", "Ctrl+K" }
+                    }
+
+                    div { class: "row-gap-sm",
                         div {
                             style: if app.node_state == NodeState::Connected {
-                                "width: 8px; height: 8px; border-radius: 50%; background: var(--accent-emerald); box-shadow: 0 0 8px var(--accent-emerald);"
+                                "width: 8px; height: 8px; border-radius: 50%; background: var(--accent-emerald);"
+                            } else if app.ws_status == WsConnectionStatus::Connecting || app.ws_status == WsConnectionStatus::Reconnecting {
+                                "width: 8px; height: 8px; border-radius: 50%; background: var(--accent-amber);"
                             } else {
-                                "width: 8px; height: 8px; border-radius: 50%; background: var(--accent-rose); box-shadow: none;"
+                                "width: 8px; height: 8px; border-radius: 50%; background: var(--accent-rose);"
                             }
                         }
                         span { style: "font-size: 12px; font-weight: 600; color: var(--text-secondary);",
-                            if app.node_state == NodeState::Connected { "DAEMON SYNCED" } else { "OFFLINE" }
+                            match app.ws_status {
+                                WsConnectionStatus::Connected => "DAEMON SYNCED",
+                                WsConnectionStatus::Connecting => "CONNECTING",
+                                WsConnectionStatus::Reconnecting => "RECONNECTING",
+                                WsConnectionStatus::Disconnected => "OFFLINE",
+                            }
                         }
                     }
 
-                    span { style: "font-family: var(--font-mono); font-size: 12px; color: var(--accent-cyan);",
+                    span { class: "mono-val", style: "font-size: 12px; color: var(--accent-cyan);",
                         "{app.telemetry.overlay_ipv4}"
                     }
                 }
@@ -127,6 +186,40 @@ pub fn App() -> Element {
 
             // Main Content Body
             main { class: "app-content",
+                if app.ws_status != WsConnectionStatus::Connected {
+                    div {
+                        class: if app.ws_status == WsConnectionStatus::Disconnected {
+                            "conn-banner conn-banner--error"
+                        } else {
+                            "conn-banner conn-banner--warn"
+                        },
+                        role: "status",
+                        div { class: "row-gap-sm",
+                            IconAlert { size: 15, color: "var(--accent-amber)" }
+                            span {
+                                if app.ws_status == WsConnectionStatus::Reconnecting {
+                                    "Daemon WebSocket reconnecting (attempt {app.reconnect_attempts})..."
+                                } else if app.ws_status == WsConnectionStatus::Connecting {
+                                    "Awaiting oxide-daemon telemetry handshake on ws://127.0.0.1:9090/api/v1/ws/control..."
+                                } else {
+                                    "Disconnected from oxide-daemon control plane."
+                                }
+                            }
+                        }
+                        Button {
+                            variant: ButtonVariant::Ghost,
+                            on_click: {
+                                let tx = cmd_tx.clone();
+                                move |_| {
+                                    dispatch_command(&tx, ControlCommand::RequestSnapshot);
+                                }
+                            },
+                            IconRefresh { size: 14 }
+                            "Retry Sync"
+                        }
+                    }
+                }
+
                 match app.current_view {
                     ActiveView::Dashboard => rsx! { DashboardView { state } },
                     ActiveView::Routing => rsx! { RoutingView { state } },
@@ -137,6 +230,9 @@ pub fn App() -> Element {
                     ActiveView::Platform => rsx! { PlatformView { state } },
                 }
             }
+
+            CommandPalette { state, cmd_tx: cmd_tx.clone() }
+            ToastContainer { toasts: app.toasts.clone() }
 
             // Mobile Bottom Navigation Bar (all 7 views reachable)
             nav { class: "mobile-nav", aria_label: "Mobile Navigation",

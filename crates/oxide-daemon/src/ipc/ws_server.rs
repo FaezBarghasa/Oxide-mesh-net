@@ -40,23 +40,24 @@ pub enum NatType {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PeerConnectionVector {
-    DirectUdp,
-    MasqueRelay,
-    EmergencyWss,
+    DirectP2P,
+    MasqueRelayed,
+    FallbackWss,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PeerCardData {
     pub id: String,
     pub hostname: String,
-    pub overlay_ipv4: String,
-    pub overlay_ipv6: String,
-    pub vector: PeerConnectionVector,
-    pub endpoint: String,
-    pub latency_ms: f32,
-    pub rx_bytes: u64,
-    pub tx_bytes: u64,
-    pub is_exit_node: bool,
+    pub overlay_ip: String,
+    pub os: String,
+    pub connection_vector: PeerConnectionVector,
+    pub remote_endpoint: String,
+    pub rtt_ms: f32,
+    pub last_handshake_secs: u64,
+    pub bytes_rx: u64,
+    pub bytes_tx: u64,
+    pub is_online: bool,
     pub tags: Vec<String>,
 }
 
@@ -259,25 +260,26 @@ impl WsDaemonState {
     }
 
     pub async fn build_snapshot(&self) -> DaemonStateDelta {
-        let routes = self.rcu_router.snapshot().routes();
+        let routes = self.rcu_router.load_table().all_routes();
         let peers: Vec<PeerCardData> = routes
             .iter()
             .enumerate()
-            .map(|(idx, (prefix, target))| PeerCardData {
-                id: format!("{}", target.node_id),
+            .map(|(idx, entry)| PeerCardData {
+                id: format!("{}", entry.target.node_id),
                 hostname: format!("peer-{idx}.mesh.oxide"),
-                overlay_ipv4: prefix.to_string(),
-                overlay_ipv6: "fd00:1d:e::1".to_string(),
-                vector: if self.emergency_wss.load(Ordering::Relaxed) {
-                    PeerConnectionVector::EmergencyWss
+                overlay_ip: entry.prefix.to_string(),
+                os: "linux".to_string(),
+                connection_vector: if self.emergency_wss.load(Ordering::Relaxed) {
+                    PeerConnectionVector::FallbackWss
                 } else {
-                    PeerConnectionVector::DirectUdp
+                    PeerConnectionVector::DirectP2P
                 },
-                endpoint: "udp/dynamic".to_string(),
-                latency_ms: 0.0,
-                rx_bytes: self.bytes_in_total.load(Ordering::Relaxed),
-                tx_bytes: self.bytes_out_total.load(Ordering::Relaxed),
-                is_exit_node: false,
+                remote_endpoint: "udp/dynamic".to_string(),
+                rtt_ms: 0.0,
+                last_handshake_secs: 0,
+                bytes_rx: self.bytes_in_total.load(Ordering::Relaxed),
+                bytes_tx: self.bytes_out_total.load(Ordering::Relaxed),
+                is_online: true,
                 tags: vec!["tag:mesh".to_string()],
             })
             .collect();

@@ -41,10 +41,10 @@ pub fn MeshTopology(props: MeshTopologyProps) -> Element {
                         let angle = (idx as f64 / total as f64) * std::f64::consts::TAU - std::f64::consts::FRAC_PI_2;
                         let px = cx + 190.0 * angle.cos();
                         let py = cy + 78.0 * angle.sin();
-                        let (stroke, dash) = match peer.vector {
-                            PeerConnectionVector::DirectUdp => ("var(--accent-emerald)", ""),
-                            PeerConnectionVector::MasqueRelay => ("var(--accent-amber)", "6 4"),
-                            PeerConnectionVector::EmergencyWss => ("var(--accent-violet)", "3 3"),
+                        let (stroke, dash) = match peer.connection_vector {
+                            PeerConnectionVector::DirectP2P => ("var(--accent-emerald)", ""),
+                            PeerConnectionVector::MasqueRelayed => ("var(--accent-amber)", "6 4"),
+                            PeerConnectionVector::FallbackWss => ("var(--accent-violet)", "3 3"),
                         };
                         let peer_clone = peer.clone();
                         rsx! {
@@ -86,7 +86,7 @@ pub fn MeshTopology(props: MeshTopologyProps) -> Element {
                                         fill: "var(--text-muted)",
                                         font_size: "10",
                                         font_family: "var(--font-mono)",
-                                        "{peer.latency_ms:.1}ms"
+                                        "{peer.rtt_ms:.1}ms"
                                     }
                                 }
                             }
