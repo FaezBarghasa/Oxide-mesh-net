@@ -9,9 +9,10 @@ description = "Deterministic discrete-event network, NAT, and DPI censor simulat
 
 [dependencies]
 oxide-core = { path = "../oxide-core" }
-oxide-protocol = { path = "../oxide-protocol" }
-oxide-transport = { path = "../oxide-transport" }
-tokio = { workspace = true }
 rand = { workspace = true }
 parking_lot = { workspace = true }
 bytes = { workspace = true }
+
+[dev-dependencies]
+oxide-transport = { path = "../oxide-transport" }
+tokio = { workspace = true }

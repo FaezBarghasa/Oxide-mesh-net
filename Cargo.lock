@@ -6306,7 +6306,6 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "oxide-core",
- "oxide-protocol",
  "oxide-transport",
  "parking_lot 0.12.5",
  "rand 0.10.3",

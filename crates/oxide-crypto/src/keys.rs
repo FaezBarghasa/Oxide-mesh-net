@@ -114,6 +114,17 @@ impl DeviceIdentityPublicKey {
         let hash = blake3::hash(self.verifying_key.as_bytes());
         KeyFingerprint(*hash.as_bytes())
     }
+
+    /// Deterministically derive a 16-byte `NodeId` bound to this Ed25519 public key.
+    pub fn derive_node_id(&self) -> oxide_core::NodeId {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"oxide-node-id-v1");
+        hasher.update(self.verifying_key.as_bytes());
+        let hash = hasher.finalize();
+        let mut bytes = [0u8; 16];
+        bytes.copy_from_slice(&hash.as_bytes()[..16]);
+        oxide_core::NodeId::from_bytes(bytes)
+    }
 }
 
 impl fmt::Display for DeviceIdentityPublicKey {

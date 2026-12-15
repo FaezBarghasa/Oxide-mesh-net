@@ -134,6 +134,9 @@ impl NatState {
     }
 
     fn allow_inbound(&self, src_public: SocketAddr, dst_public: SocketAddr) -> Option<SocketAddr> {
+        if self.kind == SimNatKind::OpenInternet && dst_public.ip() == self.public_ip {
+            return Some(dst_public);
+        }
         let local = self.reverse.get(&dst_public).copied()?;
         match self.kind {
             SimNatKind::OpenInternet | SimNatKind::FullCone => Some(local),
@@ -312,10 +315,11 @@ impl PacketSocket for SimSocket {
             self.local_addr
         };
 
-        let jitter_ns = if w.impairment.jitter_max.is_zero() {
+        let max_jitter_ns = w.impairment.jitter_max.as_nanos() as u64;
+        let jitter_ns = if max_jitter_ns == 0 {
             0
         } else {
-            w.rng.random_range(0..=w.impairment.jitter_max.as_nanos() as u64)
+            w.rng.random_range(0..=max_jitter_ns)
         };
         let deliver_at_ns = w.now_ns + w.impairment.base_latency.as_nanos() as u64 + jitter_ns;
         w.seq += 1;

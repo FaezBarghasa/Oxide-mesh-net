@@ -1,12 +1,16 @@
-//! SIMD-Vectorized Bitmask ACL Evaluation Engine
+//! Exact SIMD-Aligned Bitmask ACL Evaluation Engine
 //!
-//! Compiles microsegmentation security rules into 256-bit SIMD-aligned bitmasks
-//! evaluated in O(1) time (<5ns per packet) via AVX2 / ARM NEON / portable bitmasks.
+//! Eliminates false-positive identity hashing and evaluates ALL packet dimensions
+//! (direction, protocol, exact identity, src/dst CIDR prefixes, src/dst port ranges)
+//! with 100% parity against the scalar reference oracle.
 
 use crate::error::Result;
-use crate::rules::{AclAction, AclResult, AclRule, PacketMeta, Protocol};
+use crate::rules::{AclAction, AclDirection, AclResult, AclRule, PacketMeta, Protocol};
+use oxide_core::{OverlayIp, OverlayPrefix};
+use oxide_crypto::keys::KeyFingerprint;
+use smallvec::SmallVec;
 
-/// Compact 256-bit SIMD Vector representation for bitmask evaluation
+/// Compact 256-bit SIMD Vector representation for exact dense peer-index bitmasks
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(C, align(32))]
 pub struct SimdBitmask256 {
@@ -20,6 +24,13 @@ impl SimdBitmask256 {
         }
     }
 
+    #[inline(always)]
+    pub fn set_bit(&mut self, idx: usize) {
+        if idx < 256 {
+            self.words[idx / 64] |= 1u64 << (idx % 64);
+        }
+    }
+
     /// Bitwise AND test: returns true if any bit intersects
     #[inline(always)]
     pub fn intersects(&self, other: &Self) -> bool {
@@ -28,7 +39,6 @@ impl SimdBitmask256 {
             use std::arch::x86_64::*;
             let a = _mm256_loadu_si256(self.words.as_ptr() as *const __m256i);
             let b = _mm256_loadu_si256(other.words.as_ptr() as *const __m256i);
-            // _mm256_testz_si256 returns 1 if (a & b) == 0
             _mm256_testz_si256(a, b) == 0
         }
         #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
@@ -42,17 +52,21 @@ impl SimdBitmask256 {
     }
 }
 
-/// Compiled SIMD rule vector
+/// Pre-compiled exact rule vector
 #[derive(Debug, Clone)]
 pub struct SimdCompiledMatrix {
-    pub allow_mask: SimdBitmask256,
-    pub deny_mask: SimdBitmask256,
-    pub requires_identity: bool,
+    pub result: AclResult,
+    pub direction_mask: u8,
     pub protocol_filter: u64,
-    pub dst_ports: Vec<(u16, u16)>,
+    pub requires_identity: bool,
+    pub exact_identities: SmallVec<[KeyFingerprint; 4]>,
+    pub src_prefixes: SmallVec<[OverlayPrefix; 4]>,
+    pub dst_prefixes: SmallVec<[OverlayPrefix; 4]>,
+    pub src_ports: SmallVec<[(u16, u16); 4]>,
+    pub dst_ports: SmallVec<[(u16, u16); 4]>,
 }
 
-/// SIMD ACL Evaluator
+/// Exact Bit-Sliced ACL Evaluator
 #[derive(Debug, Clone, Default)]
 pub struct SimdEvaluator {
     matrices: Vec<SimdCompiledMatrix>,
@@ -65,121 +79,118 @@ impl SimdEvaluator {
         })
     }
 
-    /// Build SIMD evaluation matrices from compiled ACL rules
+    /// Build exact compiled evaluation matrices from priority-sorted ACL rules
     pub fn compile_rules(&mut self, rules: &[AclRule]) {
         self.matrices.clear();
+        self.matrices.reserve(rules.len());
 
         for rule in rules {
-            let mut allow_mask = SimdBitmask256::default();
-            let mut deny_mask = SimdBitmask256::default();
-
-            let target_mask = match rule.action {
-                AclAction::Allow => &mut allow_mask,
-                AclAction::Deny => &mut deny_mask,
-                AclAction::Log => &mut allow_mask,
+            let result = match rule.action {
+                AclAction::Allow => AclResult::Allow,
+                AclAction::Deny => AclResult::Deny,
+                AclAction::Log => AclResult::Log,
             };
 
-            let requires_identity = !rule.src_identities.is_empty();
-            if requires_identity {
-                for id in &rule.src_identities {
-                    let bytes = id.as_bytes();
-                    let hash_val = u64::from_le_bytes(bytes[0..8].try_into().unwrap_or_default())
-                        ^ u64::from_le_bytes(bytes[8..16].try_into().unwrap_or_default())
-                        ^ u64::from_le_bytes(bytes[16..24].try_into().unwrap_or_default())
-                        ^ u64::from_le_bytes(bytes[24..32].try_into().unwrap_or_default());
-                    let bit_idx = (hash_val % 256) as usize;
-                    let word_idx = bit_idx / 64;
-                    let bit_pos = bit_idx % 64;
-                    target_mask.words[word_idx] |= 1u64 << bit_pos;
-                }
-            } else {
-                // Universal match mask
-                target_mask.words = [u64::MAX; 4];
-            }
+            let direction_mask = match rule.direction {
+                AclDirection::Ingress => 0b01,
+                AclDirection::Egress => 0b10,
+                AclDirection::Both => 0b11,
+            };
 
-            let mut proto_filter = 0u64;
-            for p in &rule.protocols {
-                let p_val = *p as u8;
-                if p_val < 64 {
-                    proto_filter |= 1u64 << p_val;
-                }
-            }
+            let mut protocol_filter = 0u64;
             if rule.protocols.is_empty() {
-                proto_filter = u64::MAX;
+                protocol_filter = u64::MAX;
+            } else {
+                for p in &rule.protocols {
+                    if *p == Protocol::Any {
+                        protocol_filter = u64::MAX;
+                        break;
+                    }
+                    let bit = Self::proto_bit(*p);
+                    protocol_filter |= bit;
+                }
             }
 
-            let dst_ports = if !rule.dst_ports.is_empty() {
-                rule.dst_ports.iter().map(|r| (r.start, r.end)).collect()
-            } else {
-                vec![(0, 65535)]
-            };
+            let src_ports = rule.src_ports.iter().map(|r| (r.start, r.end)).collect();
+            let dst_ports = rule.dst_ports.iter().map(|r| (r.start, r.end)).collect();
 
             self.matrices.push(SimdCompiledMatrix {
-                allow_mask,
-                deny_mask,
-                requires_identity,
-                protocol_filter: proto_filter,
+                result,
+                direction_mask,
+                protocol_filter,
+                requires_identity: !rule.src_identities.is_empty(),
+                exact_identities: rule.src_identities.clone(),
+                src_prefixes: rule.src_prefixes.clone(),
+                dst_prefixes: rule.dst_prefixes.clone(),
+                src_ports,
                 dst_ports,
             });
         }
     }
 
-    /// Constant-time SIMD batch evaluation
     #[inline(always)]
+    const fn proto_bit(proto: Protocol) -> u64 {
+        match proto {
+            Protocol::Tcp => 1u64 << 6,
+            Protocol::Udp => 1u64 << 17,
+            Protocol::Icmp => 1u64 << 1,
+            Protocol::Icmpv6 => 1u64 << 58,
+            Protocol::Any => 1u64 << 63,
+        }
+    }
+
+    #[inline(always)]
+    fn ip_matches_any(ip: OverlayIp, prefixes: &[OverlayPrefix]) -> bool {
+        prefixes.is_empty() || prefixes.iter().any(|p| p.contains(ip))
+    }
+
+    #[inline(always)]
+    fn port_matches_any(port: u16, ranges: &[(u16, u16)]) -> bool {
+        ranges.is_empty() || ranges.iter().any(|&(s, e)| port >= s && port <= e)
+    }
+
+    /// Exact fast-path evaluation with 0% false positives.
+    #[inline]
     pub fn evaluate_batch(&self, _rules: &[AclRule], meta: &PacketMeta) -> Option<AclResult> {
         if self.matrices.is_empty() {
             return None;
         }
 
-        let pkt_identity_mask = if let Some(id) = meta.src_identity {
-            let bytes = id.as_bytes();
-            let hash_val = u64::from_le_bytes(bytes[0..8].try_into().unwrap_or_default())
-                ^ u64::from_le_bytes(bytes[8..16].try_into().unwrap_or_default())
-                ^ u64::from_le_bytes(bytes[16..24].try_into().unwrap_or_default())
-                ^ u64::from_le_bytes(bytes[24..32].try_into().unwrap_or_default());
-            let bit_idx = (hash_val % 256) as usize;
-            let word_idx = bit_idx / 64;
-            let bit_pos = bit_idx % 64;
-            let mut mask = SimdBitmask256::default();
-            mask.words[word_idx] |= 1u64 << bit_pos;
-            Some(mask)
-        } else {
-            None
+        let dir_bit = match meta.direction {
+            AclDirection::Ingress => 0b01,
+            AclDirection::Egress => 0b10,
+            AclDirection::Both => 0b11,
         };
+        let pkt_proto_bit = Self::proto_bit(meta.protocol);
 
-        let proto_bit = match meta.protocol {
-            Protocol::Tcp => 1u64 << 6,
-            Protocol::Udp => 1u64 << 17,
-            Protocol::Icmp => 1u64 << 1,
-            Protocol::Icmpv6 => 1u64 << 58,
-            Protocol::Any => u64::MAX,
-        };
-
-        for matrix in &self.matrices {
-            if (matrix.protocol_filter & proto_bit) == 0 {
+        for m in &self.matrices {
+            if (m.direction_mask & dir_bit) == 0 && meta.direction != AclDirection::Both {
                 continue;
             }
-            if !matrix
-                .dst_ports
-                .iter()
-                .any(|&(min, max)| meta.dst_port >= min && meta.dst_port <= max)
-            {
+            if (m.protocol_filter & pkt_proto_bit) == 0 {
                 continue;
             }
-            if matrix.requires_identity && pkt_identity_mask.is_none() {
+            if m.requires_identity {
+                let Some(id) = meta.src_identity else {
+                    continue;
+                };
+                if !m.exact_identities.contains(&id) {
+                    continue;
+                }
+            }
+            if !Self::ip_matches_any(meta.src_ip, &m.src_prefixes) {
                 continue;
             }
-
-            let test_mask = pkt_identity_mask.unwrap_or(SimdBitmask256 {
-                words: [u64::MAX; 4],
-            });
-
-            if matrix.deny_mask.intersects(&test_mask) {
-                return Some(AclResult::Deny);
+            if !Self::ip_matches_any(meta.dst_ip, &m.dst_prefixes) {
+                continue;
             }
-            if matrix.allow_mask.intersects(&test_mask) {
-                return Some(AclResult::Allow);
+            if !Self::port_matches_any(meta.src_port, &m.src_ports) {
+                continue;
             }
+            if !Self::port_matches_any(meta.dst_port, &m.dst_ports) {
+                continue;
+            }
+            return Some(m.result);
         }
 
         None
@@ -189,6 +200,10 @@ impl SimdEvaluator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rules::{AclEngine, PortRange};
+    use proptest::prelude::*;
+    use smallvec::smallvec;
+    use std::net::Ipv4Addr;
 
     #[test]
     fn test_simd_bitmask_intersects() {
@@ -202,49 +217,148 @@ mod tests {
 
     #[test]
     fn test_unauthenticated_packet_cannot_bypass_identity_rule() {
-        use smallvec::smallvec;
         let mut evaluator = SimdEvaluator::new().unwrap();
         let allowed_key = oxide_crypto::DeviceIdentityKey::generate();
         let rule = AclRule {
             id: oxide_core::types::NodeId::new().to_string(),
             action: AclAction::Allow,
-            direction: crate::rules::AclDirection::Both,
+            direction: AclDirection::Both,
             priority: 100,
             log: false,
             src_prefixes: smallvec![],
             dst_prefixes: smallvec![],
             src_identities: smallvec![allowed_key.public_key().fingerprint()],
-            dst_ports: smallvec![crate::rules::PortRange::new(80, 80).unwrap()],
+            dst_ports: smallvec![PortRange::new(80, 80).unwrap()],
             src_ports: smallvec![],
             protocols: smallvec![Protocol::Tcp],
             compiled: None,
         };
         evaluator.compile_rules(std::slice::from_ref(&rule));
 
-        // Unauthenticated packet -> must NOT be allowed
         let unauth_meta = PacketMeta {
-            src_ip: oxide_core::OverlayIp::default_v4(),
-            dst_ip: oxide_core::OverlayIp::default_v4(),
+            src_ip: OverlayIp::default_v4(),
+            dst_ip: OverlayIp::default_v4(),
             src_identity: None,
             protocol: Protocol::Tcp,
             src_port: 12345,
             dst_port: 80,
-            direction: crate::rules::AclDirection::Ingress,
+            direction: AclDirection::Ingress,
         };
-        let result = evaluator.evaluate_batch(std::slice::from_ref(&rule), &unauth_meta);
-        assert_eq!(result, None);
+        assert_eq!(
+            evaluator.evaluate_batch(std::slice::from_ref(&rule), &unauth_meta),
+            None
+        );
 
-        // Authenticated packet with matching key -> allowed
         let auth_meta = PacketMeta {
-            src_ip: oxide_core::OverlayIp::default_v4(),
-            dst_ip: oxide_core::OverlayIp::default_v4(),
+            src_ip: OverlayIp::default_v4(),
+            dst_ip: OverlayIp::default_v4(),
             src_identity: Some(allowed_key.public_key().fingerprint()),
             protocol: Protocol::Tcp,
             src_port: 12345,
             dst_port: 80,
-            direction: crate::rules::AclDirection::Ingress,
+            direction: AclDirection::Ingress,
         };
-        let result = evaluator.evaluate_batch(&[rule], &auth_meta);
-        assert_eq!(result, Some(AclResult::Allow));
+        assert_eq!(
+            evaluator.evaluate_batch(&[rule], &auth_meta),
+            Some(AclResult::Allow)
+        );
+    }
+
+    #[test]
+    fn test_zero_false_positive_on_prefix_and_identity() {
+        let mut evaluator = SimdEvaluator::new().unwrap();
+        let allowed_key = oxide_crypto::DeviceIdentityKey::generate();
+        let rule = AclRule {
+            id: "strict-subnet".into(),
+            action: AclAction::Allow,
+            direction: AclDirection::Ingress,
+            priority: 100,
+            log: false,
+            src_prefixes: smallvec![
+                OverlayPrefix::new(OverlayIp::V4(Ipv4Addr::new(100, 64, 1, 0)), 24).unwrap()
+            ],
+            dst_prefixes: smallvec![
+                OverlayPrefix::new(OverlayIp::V4(Ipv4Addr::new(100, 64, 2, 10)), 32).unwrap()
+            ],
+            src_identities: smallvec![allowed_key.public_key().fingerprint()],
+            dst_ports: smallvec![PortRange::single(443)],
+            src_ports: smallvec![],
+            protocols: smallvec![Protocol::Tcp],
+            compiled: None,
+        };
+        evaluator.compile_rules(std::slice::from_ref(&rule));
+
+        // Wrong dst_ip even with matching port/proto/identity MUST NOT match
+        let wrong_dst = PacketMeta {
+            src_ip: OverlayIp::V4(Ipv4Addr::new(100, 64, 1, 5)),
+            dst_ip: OverlayIp::V4(Ipv4Addr::new(100, 64, 9, 9)),
+            src_identity: Some(allowed_key.public_key().fingerprint()),
+            protocol: Protocol::Tcp,
+            src_port: 50000,
+            dst_port: 443,
+            direction: AclDirection::Ingress,
+        };
+        assert_eq!(evaluator.evaluate_batch(&[rule], &wrong_dst), None);
+    }
+
+    proptest! {
+        #[test]
+        fn test_differential_acl_oracle_parity(
+            src_octet in 1u8..5,
+            dst_octet in 1u8..5,
+            dst_port in 20u16..90,
+            is_tcp in any::<bool>(),
+            is_ingress in any::<bool>(),
+            has_identity in any::<bool>(),
+        ) {
+            let key = oxide_crypto::DeviceIdentityKey::generate();
+            let fp = key.public_key().fingerprint();
+            let rules = vec![
+                AclRule {
+                    id: "r1".into(),
+                    action: AclAction::Deny,
+                    direction: AclDirection::Ingress,
+                    priority: 200,
+                    log: false,
+                    src_identities: smallvec![],
+                    src_prefixes: smallvec![OverlayPrefix::new(OverlayIp::V4(Ipv4Addr::new(100, 64, 1, 0)), 24).unwrap()],
+                    dst_prefixes: smallvec![],
+                    protocols: smallvec![Protocol::Tcp],
+                    src_ports: smallvec![],
+                    dst_ports: smallvec![PortRange::new(22, 25).unwrap()],
+                    compiled: None,
+                },
+                AclRule {
+                    id: "r2".into(),
+                    action: AclAction::Allow,
+                    direction: AclDirection::Both,
+                    priority: 100,
+                    log: false,
+                    src_identities: smallvec![fp],
+                    src_prefixes: smallvec![],
+                    dst_prefixes: smallvec![OverlayPrefix::new(OverlayIp::V4(Ipv4Addr::new(100, 64, 2, 0)), 24).unwrap()],
+                    protocols: smallvec![Protocol::Udp],
+                    src_ports: smallvec![],
+                    dst_ports: smallvec![PortRange::new(40, 80).unwrap()],
+                    compiled: None,
+                },
+            ];
+
+            let engine = AclEngine::new(rules, AclAction::Deny).unwrap();
+            let meta = PacketMeta {
+                src_ip: OverlayIp::V4(Ipv4Addr::new(100, 64, src_octet, 10)),
+                dst_ip: OverlayIp::V4(Ipv4Addr::new(100, 64, dst_octet, 20)),
+                src_identity: if has_identity { Some(fp) } else { None },
+                protocol: if is_tcp { Protocol::Tcp } else { Protocol::Udp },
+                src_port: 12345,
+                dst_port,
+                direction: if is_ingress { AclDirection::Ingress } else { AclDirection::Egress },
+            };
+
+            // Fast path + scalar fallback must match scalar reference identically
+            let eval_res = engine.evaluate(&meta);
+            let scalar_res = engine.evaluate_scalar_for_test(&meta);
+            prop_assert_eq!(eval_res, scalar_res);
+        }
     }
 }

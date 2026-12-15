@@ -344,6 +344,10 @@ impl AclEngine {
     }
 
     /// Scalar evaluation fallback
+    pub fn evaluate_scalar_for_test(&self, meta: &PacketMeta) -> AclResult {
+        self.evaluate_scalar(meta)
+    }
+
     fn evaluate_scalar(&self, meta: &PacketMeta) -> AclResult {
         for rule in &self.rules {
             if self.match_rule(rule, meta) {
