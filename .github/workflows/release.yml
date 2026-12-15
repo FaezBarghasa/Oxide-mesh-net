@@ -15,8 +15,17 @@ jobs:
   release:
     name: Build & Publish Release
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: Oxide-mesh-net
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: Oxide-mesh-net
+      - uses: actions/checkout@v4
+        with:
+          repository: FaezBarghasa/mqtt-async-embedded
+          path: mqtt-async-embedded
       - name: Install Linux Desktop & WebKitGTK Deps
         run: |
           sudo apt-get update
@@ -26,6 +35,8 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: Oxide-mesh-net
       - name: Verify Workspace Tests
         run: cargo test --workspace
       - name: Build Release Artifacts
@@ -37,8 +48,8 @@ jobs:
         with:
           generate_release_notes: true
           files: |
-            dist/${{ github.ref_name }}/oxide-daemon
-            dist/${{ github.ref_name }}/oxide
-            dist/${{ github.ref_name }}/oxide-daemon.service
-            dist/${{ github.ref_name }}/SHA256SUMS
-            dist/oxide-mesh-net-${{ github.ref_name }}-linux-x86_64.tar.gz
+            Oxide-mesh-net/dist/${{ github.ref_name }}/oxide-daemon
+            Oxide-mesh-net/dist/${{ github.ref_name }}/oxide
+            Oxide-mesh-net/dist/${{ github.ref_name }}/oxide-daemon.service
+            Oxide-mesh-net/dist/${{ github.ref_name }}/SHA256SUMS
+            Oxide-mesh-net/dist/oxide-mesh-net-${{ github.ref_name }}-linux-x86_64.tar.gz
