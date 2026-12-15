@@ -198,7 +198,7 @@ pub struct ControlAck {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum WsServerFrame {
-    Delta(DaemonStateDelta),
+    Delta(Box<DaemonStateDelta>),
     Ack(ControlAck),
 }
 
@@ -506,7 +506,7 @@ impl WsDaemonState {
                 ok: true,
                 message: format!(
                     "Staged {filename} ({size_bytes} B, blake3={}) -> {peer_id}",
-                    &blake3_hex.chars().take(12).collect::<String>()
+                    blake3_hex.chars().take(12).collect::<String>()
                 ),
                 dns_resolution: None,
                 verified_merkle_seq: None,
@@ -556,14 +556,13 @@ impl WsDaemonState {
 pub fn read_self_rss_bytes() -> u64 {
     #[cfg(target_os = "linux")]
     {
-        if let Ok(statm) = std::fs::read_to_string("/proc/self/statm") {
-            if let Some(pages) = statm
+        if let Ok(statm) = std::fs::read_to_string("/proc/self/statm")
+            && let Some(pages) = statm
                 .split_whitespace()
                 .nth(1)
                 .and_then(|s| s.parse::<u64>().ok())
-            {
-                return pages.saturating_mul(4096);
-            }
+        {
+            return pages.saturating_mul(4096);
         }
     }
     0
@@ -603,7 +602,9 @@ impl WsControlServer {
                 interval.tick().await;
                 if state_tick.delta_tx.receiver_count() > 0 {
                     let delta = state_tick.build_snapshot().await;
-                    let _ = state_tick.delta_tx.send(WsServerFrame::Delta(delta));
+                    let _ = state_tick
+                        .delta_tx
+                        .send(WsServerFrame::Delta(Box::new(delta)));
                 }
             }
         });
@@ -615,19 +616,18 @@ impl WsControlServer {
             let allow_insecure = self.allow_insecure_local;
 
             tokio::spawn(async move {
+                #[allow(clippy::result_large_err)]
                 let auth_cb = |req: &Request, resp: Response| -> Result<Response, ErrorResponse> {
-                    if !allow_insecure {
-                        if let Some(ref expected) = token {
-                            let provided = req
-                                .headers()
-                                .get("authorization")
-                                .and_then(|v| v.to_str().ok())
-                                .and_then(|s| s.strip_prefix("Bearer "));
-                            if provided != Some(expected.as_str()) {
-                                let mut err = ErrorResponse::new(Some("Unauthorized".to_string()));
-                                *err.status_mut() = StatusCode::UNAUTHORIZED;
-                                return Err(err);
-                            }
+                    if !allow_insecure && let Some(ref expected) = token {
+                        let provided = req
+                            .headers()
+                            .get("authorization")
+                            .and_then(|v| v.to_str().ok())
+                            .and_then(|s| s.strip_prefix("Bearer "));
+                        if provided != Some(expected.as_str()) {
+                            let mut err = ErrorResponse::new(Some("Unauthorized".to_string()));
+                            *err.status_mut() = StatusCode::UNAUTHORIZED;
+                            return Err(err);
                         }
                     }
                     Ok(resp)
@@ -644,7 +644,7 @@ impl WsControlServer {
                 let (mut sink, mut rx) = ws_stream.split();
                 let mut delta_rx = state.delta_tx.subscribe();
 
-                let initial = WsServerFrame::Delta(state.build_snapshot().await);
+                let initial = WsServerFrame::Delta(Box::new(state.build_snapshot().await));
                 if let Ok(bytes) = postcard::to_allocvec(&initial) {
                     let _ = sink.send(Message::Binary(bytes.into())).await;
                 }
@@ -652,10 +652,10 @@ impl WsControlServer {
                 loop {
                     tokio::select! {
                         Ok(frame) = delta_rx.recv() => {
-                            if let Ok(bytes) = postcard::to_allocvec(&frame) {
-                                if sink.send(Message::Binary(bytes.into())).await.is_err() {
-                                    break;
-                                }
+                            if let Ok(bytes) = postcard::to_allocvec(&frame)
+                                && sink.send(Message::Binary(bytes.into())).await.is_err()
+                            {
+                                break;
                             }
                         }
                         maybe_msg = rx.next() => {
@@ -663,12 +663,12 @@ impl WsControlServer {
                                 Some(Ok(Message::Binary(bin))) => {
                                     if let Ok(cmd) = postcard::from_bytes::<ControlCommand>(&bin) {
                                         let ack = state.handle_command(cmd).await;
-                                        if let Ok(bytes) = postcard::to_allocvec(&WsServerFrame::Ack(ack)) {
-                                            if sink.send(Message::Binary(bytes.into())).await.is_err() {
-                                                break;
-                                            }
+                                        if let Ok(bytes) = postcard::to_allocvec(&WsServerFrame::Ack(ack))
+                                            && sink.send(Message::Binary(bytes.into())).await.is_err()
+                                        {
+                                            break;
                                         }
-                                        let updated = WsServerFrame::Delta(state.build_snapshot().await);
+                                        let updated = WsServerFrame::Delta(Box::new(state.build_snapshot().await));
                                         if let Ok(bytes) = postcard::to_allocvec(&updated) {
                                             let _ = sink.send(Message::Binary(bytes.into())).await;
                                         }
@@ -677,10 +677,10 @@ impl WsControlServer {
                                 Some(Ok(Message::Text(txt))) => {
                                     if let Ok(cmd) = serde_json::from_str::<ControlCommand>(&txt) {
                                         let ack = state.handle_command(cmd).await;
-                                        if let Ok(json) = serde_json::to_string(&WsServerFrame::Ack(ack)) {
-                                            if sink.send(Message::Text(json.into())).await.is_err() {
-                                                break;
-                                            }
+                                        if let Ok(json) = serde_json::to_string(&WsServerFrame::Ack(ack))
+                                            && sink.send(Message::Text(json.into())).await.is_err()
+                                        {
+                                            break;
                                         }
                                     }
                                 }

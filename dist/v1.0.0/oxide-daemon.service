@@ -1,0 +1,23 @@
+[Unit]
+Description=Oxide Mesh Net Zero-Trust PQ-QUIC Daemon
+After=network-online.target systemd-resolved.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/oxide-daemon
+Restart=on-failure
+RestartSec=3s
+RuntimeDirectory=oxide-mesh
+RuntimeDirectoryMode=0750
+StateDirectory=oxide-mesh
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
