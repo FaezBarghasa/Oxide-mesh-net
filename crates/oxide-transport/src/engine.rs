@@ -116,9 +116,7 @@ struct ConnectionState {
 /// Per-connection statistics
 #[derive(Default)]
 struct ConnectionStats {
-    datagrams_sent: u64,
     datagrams_received: u64,
-    bytes_sent: u64,
     bytes_received: u64,
 }
 
@@ -474,37 +472,6 @@ impl TransportEngine {
             let mut addrs = endpoint_by_addr.write().await;
             addrs.remove(&state.remote_endpoint);
         }
-    }
-
-    /// Send a datagram
-    async fn send_datagram_inner(
-        connections: &Arc<RwLock<HashMap<NodeId, ConnectionState>>>,
-        stats: &Arc<RwLock<TransportStats>>,
-        node_id: NodeId,
-        packet: WirePacket,
-    ) -> Result<()> {
-        let conns = connections.read().await;
-        let state = conns.get(&node_id).ok_or(TransportError::NotConnected)?;
-
-        let bytes = packet.to_bytes();
-        state.connection.send_datagram(bytes.into())?;
-
-        {
-            let mut s = stats.write().await;
-            s.datagrams_sent += 1;
-            s.bytes_sent += packet.total_len() as u64;
-        }
-
-        // Update connection stats
-        drop(conns);
-        let mut conns = connections.write().await;
-        if let Some(state) = conns.get_mut(&node_id) {
-            state.stats.datagrams_sent += 1;
-            state.stats.bytes_sent += packet.total_len() as u64;
-            state.last_activity = Instant::now();
-        }
-
-        Ok(())
     }
 
     /// Open a bidirectional stream

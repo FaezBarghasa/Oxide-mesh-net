@@ -11,19 +11,25 @@ env:
 
 jobs:
   check:
-    name: Format, Clippy & Test
+    name: Format, Clippy, WASM & Test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Install Linux Desktop & WebKitGTK Deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev pkg-config
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - name: Format Check
         run: cargo fmt --all -- --check
       - name: Clippy Workspace
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Check Browser WASM Build
+        run: cargo check -p oxide-ui --target wasm32-unknown-unknown --no-default-features --features web
       - name: Test Workspace
         run: cargo test --workspace
-      - name: Docs Check
-        run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace

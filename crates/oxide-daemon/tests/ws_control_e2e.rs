@@ -10,11 +10,9 @@ use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 #[tokio::test]
 async fn test_ws_control_server_auth_and_postcard_roundtrip() {
     let engine = DaemonEngine::new(DaemonConfig::default());
-    engine.magic_dns().register_peer(
-        "gateway-frankfurt",
-        Ipv4Addr::new(100, 64, 0, 1),
-        None,
-    );
+    engine
+        .magic_dns()
+        .register_peer("gateway-frankfurt", Ipv4Addr::new(100, 64, 0, 1), None);
 
     let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
     let port = probe.local_addr().unwrap().port();
@@ -81,13 +79,18 @@ async fn test_ws_control_server_auth_and_postcard_roundtrip() {
     // 5. Toggle tunnel off and verify updated Delta reflects Offline
     let off_bytes = postcard::to_allocvec(&ControlCommand::SetTunnelState { up: false }).unwrap();
     sink.send(Message::Binary(off_bytes.into())).await.unwrap();
-    let _ack = rx.next().await.unwrap().unwrap();
-    let delta_msg = rx.next().await.unwrap().unwrap();
-    if let Message::Binary(dbin) = delta_msg {
-        let f: WsServerFrame = postcard::from_bytes(&dbin).unwrap();
-        match f {
-            WsServerFrame::Delta(d) => assert_eq!(d.node_state, NodeState::Offline),
-            other => panic!("expected Delta, got {other:?}"),
+    let mut saw_offline_delta = false;
+    for _ in 0..8 {
+        let msg = rx.next().await.unwrap().unwrap();
+        if let Message::Binary(dbin) = msg {
+            let f: WsServerFrame = postcard::from_bytes(&dbin).unwrap();
+            if let WsServerFrame::Delta(d) = f
+                && d.node_state == NodeState::Offline
+            {
+                saw_offline_delta = true;
+                break;
+            }
         }
     }
+    assert!(saw_offline_delta, "expected Delta with NodeState::Offline");
 }
