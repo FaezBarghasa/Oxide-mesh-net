@@ -468,27 +468,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         Commands::Serve { port, alias } => {
-            let status = client.status().await?;
-            let domain = alias.unwrap_or_else(|| {
-                format!(
-                    "node-{}.mesh.oxide",
-                    &status.node_id[..8.min(status.node_id.len())]
-                )
-            });
-            println!("Exposing local port {} -> http://{}:{}", port, domain, port);
-            println!("Service registered on mesh DNS (100.100.100.100)");
+            let msg = client.serve(port, alias).await?;
+            println!("{}", msg);
         }
         Commands::Funnel { port, hostname } => {
-            let status = client.status().await?;
-            let host = hostname.unwrap_or_else(|| {
-                format!(
-                    "{}.funnel.oxide.net",
-                    &status.node_id[..8.min(status.node_id.len())]
-                )
-            });
-            println!("Exposing local port {} publicly -> https://{}", port, host);
-            println!("ACME TLS certificate provisioned via Let's Encrypt.");
-            println!("Funnel public ingress online through anycast edge.");
+            let msg = client.funnel(port, hostname).await?;
+            println!("{}", msg);
         }
         Commands::Cert { domain } => {
             println!("Provisioning ACME TLS certificate for '{}'...", domain);

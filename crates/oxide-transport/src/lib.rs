@@ -7,6 +7,7 @@ pub mod engine;
 pub mod error;
 pub mod nat;
 pub mod porthopper;
+pub mod reality;
 pub mod routing;
 
 pub use arena::{PACKET_HEADROOM, PACKET_MAX_PAYLOAD, PacketArena, PacketSlot, PeerAtomicCounters};

@@ -102,6 +102,8 @@ impl Coordinator {
             .build()
             .map_err(|e| CoordinatorError::Internal(e.to_string()))?;
 
+        let relay_broker = Arc::new(handlers::tunnel_ws::RelayBroker::default());
+
         let server = HttpServer::new(move || {
             let cors = if http_config.cors {
                 actix_cors::Cors::default()
@@ -131,6 +133,7 @@ impl Coordinator {
                 .app_data(web::Data::new(auth_service.clone()))
                 .app_data(web::Data::new(storage.clone()))
                 .app_data(web::Data::new(mesh_name.clone()))
+                .app_data(web::Data::new(relay_broker.clone()))
                 .service(web::scope("/api/v1").configure(handlers::configure_routes))
                 .service(
                     web::scope("/health")

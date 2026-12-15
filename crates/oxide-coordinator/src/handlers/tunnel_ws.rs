@@ -6,74 +6,119 @@
 use actix_web::{HttpRequest, HttpResponse, web};
 use actix_ws::Message;
 use futures_util::StreamExt;
+use oxide_core::NodeId;
 use oxide_protocol::wire::{PreParseVerdict, WirePacket, pre_parse_packet};
+use std::sync::Arc;
+use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
+
+/// Global coordinator WebSocket relay broker mapping `NodeId -> outbound packet channel`.
+#[derive(Default)]
+pub struct RelayBroker {
+    peers: dashmap::DashMap<NodeId, mpsc::Sender<Vec<u8>>>,
+}
+
+impl RelayBroker {
+    pub fn register(&self, node_id: NodeId) -> mpsc::Receiver<Vec<u8>> {
+        let (tx, rx) = mpsc::channel(256);
+        self.peers.insert(node_id, tx);
+        rx
+    }
+
+    pub fn unregister(&self, node_id: &NodeId) {
+        self.peers.remove(node_id);
+    }
+
+    pub fn forward(&self, target: &NodeId, frame: Vec<u8>) -> bool {
+        if let Some(tx) = self.peers.get(target) {
+            tx.try_send(frame).is_ok()
+        } else {
+            false
+        }
+    }
+}
 
 /// WebSocket Fallback Tunnel endpoint disguised as telemetry stream
 pub async fn ws_telemetry_tunnel(
     req: HttpRequest,
     body: web::Payload,
+    broker: Option<web::Data<Arc<RelayBroker>>>,
 ) -> Result<HttpResponse, actix_web::Error> {
     let (response, mut session, mut msg_stream) = actix_ws::handle(&req, body)?;
+    let peer_node_id = req
+        .headers()
+        .get("X-Oxide-Node-Id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<NodeId>().ok());
 
     debug!(
-        "WSS Telemetry reverse-tunnel established from {}",
-        req.peer_addr().map(|a| a.to_string()).unwrap_or_default()
+        "WSS Telemetry reverse-tunnel established from {} (node={:?})",
+        req.peer_addr().map(|a| a.to_string()).unwrap_or_default(),
+        peer_node_id
     );
 
+    let mut outbound_rx = match (&broker, peer_node_id) {
+        (Some(b), Some(id)) => Some(b.register(id)),
+        _ => None,
+    };
+
     actix_rt::spawn(async move {
-        while let Some(Ok(msg)) = msg_stream.next().await {
-            match msg {
-                Message::Binary(bin) => {
-                    // Pre-parse the encapsulated wire frame
-                    match pre_parse_packet(&bin) {
-                        PreParseVerdict::ValidData {
-                            packet_id,
-                            payload_len,
-                        } => {
-                            debug!(
-                                "WSS Tunnel received valid data frame (ID: {}, Len: {})",
-                                packet_id, payload_len
-                            );
-                            // Inbound tunnel payload forwarding
-                            if let Ok(_wire) = WirePacket::from_bytes(&bin) {
-                                // Handled by coordinator packet broker
+        loop {
+            tokio::select! {
+                maybe_msg = msg_stream.next() => {
+                    let Some(Ok(msg)) = maybe_msg else { break; };
+                    match msg {
+                        Message::Binary(bin) => {
+                            // Support both 24B WSOX relay-framed packets and raw WirePacket frames
+                            if bin.len() >= 24 && &bin[..4] == b"WSOX" {
+                                if let Ok(target_bytes) = <[u8; 16]>::try_from(&bin[4..20]) {
+                                    let target = NodeId::from_bytes(target_bytes);
+                                    if let Some(ref b) = broker {
+                                        let _ = b.forward(&target, bin.to_vec());
+                                    }
+                                }
+                                continue;
+                            }
+                            match pre_parse_packet(&bin) {
+                                PreParseVerdict::ValidData { packet_id, payload_len }
+                                | PreParseVerdict::ValidControl { packet_id, payload_len } => {
+                                    debug!("WSS Tunnel received valid frame (ID: {}, Len: {})", packet_id, payload_len);
+                                    let _ = WirePacket::from_bytes(&bin);
+                                }
+                                PreParseVerdict::JunkIgnored => debug!("WSS Tunnel dropped junk frame"),
+                                PreParseVerdict::Malformed => warn!("WSS Tunnel dropped malformed frame"),
                             }
                         }
-                        PreParseVerdict::ValidControl {
-                            packet_id,
-                            payload_len,
-                        } => {
-                            debug!(
-                                "WSS Tunnel received control frame (ID: {}, Len: {})",
-                                packet_id, payload_len
-                            );
+                        Message::Text(txt) => {
+                            if txt.contains("ping") {
+                                let _ = session.text(r#"{"status":"ok","type":"telemetry_ack"}"#).await;
+                            }
                         }
-                        PreParseVerdict::JunkIgnored => {
-                            debug!("WSS Tunnel dropped junk frame");
+                        Message::Ping(bytes) => {
+                            let _ = session.pong(&bytes).await;
                         }
-                        PreParseVerdict::Malformed => {
-                            warn!("WSS Tunnel dropped malformed frame");
+                        Message::Close(reason) => {
+                            info!("WSS Tunnel closed by peer: {:?}", reason);
+                            break;
                         }
+                        _ => {}
                     }
                 }
-                Message::Text(txt) => {
-                    // Handle telemetry ping or heartbeat
-                    if txt.contains("ping") {
-                        let _ = session
-                            .text(r#"{"status":"ok","type":"telemetry_ack"}"#)
-                            .await;
+                maybe_out = async {
+                    match outbound_rx.as_mut() {
+                        Some(rx) => rx.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    let Some(frame) = maybe_out else { break; };
+                    if session.binary(frame).await.is_err() {
+                        break;
                     }
                 }
-                Message::Ping(bytes) => {
-                    let _ = session.pong(&bytes).await;
-                }
-                Message::Close(reason) => {
-                    info!("WSS Tunnel closed by peer: {:?}", reason);
-                    break;
-                }
-                _ => {}
             }
+        }
+        if let (Some(b), Some(id)) = (broker, peer_node_id) {
+            b.unregister(&id);
         }
     });
 

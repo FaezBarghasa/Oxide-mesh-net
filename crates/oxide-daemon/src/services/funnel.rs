@@ -158,6 +158,12 @@ impl VirtualHostRouter {
         routes.remove(&hostname.to_ascii_lowercase()).is_some()
     }
 
+    /// List all configured virtual host routes
+    pub async fn list_routes(&self) -> Vec<(String, SocketAddr)> {
+        let routes = self.routes.read().await;
+        routes.iter().map(|(k, v)| (k.clone(), *v)).collect()
+    }
+
     /// Get target address for a given domain/subdomain
     pub async fn resolve_host(&self, hostname: &str) -> Option<SocketAddr> {
         let routes = self.routes.read().await;

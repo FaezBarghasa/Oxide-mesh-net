@@ -136,6 +136,35 @@ impl RadixRoutingTable {
 
     /// Insert or replace a route entry and update the radix trie
     pub fn insert(&mut self, prefix: OverlayPrefix, target: RouteTarget) {
+        // Canonicalize prefix by masking off host bits beyond prefix_len
+        let canonical_addr = match prefix.addr {
+            OverlayIp::V4(v4) => {
+                let mask = if prefix.prefix_len == 0 {
+                    0u32
+                } else {
+                    !0u32 << (32 - prefix.prefix_len)
+                };
+                OverlayIp::V4(std::net::Ipv4Addr::from(u32::from(v4) & mask))
+            }
+            OverlayIp::V6(v6) => {
+                let mut octets = v6.octets();
+                let full = (prefix.prefix_len / 8) as usize;
+                let rem = prefix.prefix_len % 8;
+                if full < 16 {
+                    if rem > 0 {
+                        octets[full] &= 0xFFu8 << (8 - rem);
+                        octets[full + 1..].fill(0);
+                    } else {
+                        octets[full..].fill(0);
+                    }
+                }
+                OverlayIp::V6(std::net::Ipv6Addr::from(octets))
+            }
+        };
+        let prefix = OverlayPrefix {
+            addr: canonical_addr,
+            prefix_len: prefix.prefix_len,
+        };
         let entry = RouteEntry { prefix, target };
         match prefix.addr {
             OverlayIp::V4(_) => {

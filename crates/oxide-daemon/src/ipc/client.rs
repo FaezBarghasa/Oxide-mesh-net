@@ -139,4 +139,30 @@ impl IpcClient {
             _ => Err(Error::new(ErrorKind::InvalidData, "Unexpected response")),
         }
     }
+
+    /// Register a local Oxide-Serve service
+    pub async fn serve(
+        &mut self,
+        port: u16,
+        alias: Option<String>,
+    ) -> Result<String, std::io::Error> {
+        match self.send(&IpcRequest::Serve { port, alias }).await? {
+            IpcResponse::Success { message } => Ok(message),
+            IpcResponse::Error { error } => Err(Error::other(error)),
+            _ => Err(Error::new(ErrorKind::InvalidData, "Unexpected response")),
+        }
+    }
+
+    /// Register a public Oxide-Funnel ingress service
+    pub async fn funnel(
+        &mut self,
+        port: u16,
+        hostname: Option<String>,
+    ) -> Result<String, std::io::Error> {
+        match self.send(&IpcRequest::Funnel { port, hostname }).await? {
+            IpcResponse::Success { message } => Ok(message),
+            IpcResponse::Error { error } => Err(Error::other(error)),
+            _ => Err(Error::new(ErrorKind::InvalidData, "Unexpected response")),
+        }
+    }
 }

@@ -1,32 +1,41 @@
+//! Real TLS 1.3 + ClientHello-Fragmented + RFC 6455 WebSocket CDN Edge Bridge
+//!
+//! Encapsulates `WirePacket`s in genuine RFC 6455 binary WebSocket frames over `rustls` TLS 1.3,
+//! with optional TCP ClientHello SNI fragmentation (`sni_split_offset` + `split_delay_ms`).
+
 use bytes::{BufMut, BytesMut};
+use futures_util::{SinkExt, StreamExt};
 use oxide_core::NodeId;
 use oxide_protocol::WirePacket;
+use std::io;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::task::{Context, Poll};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
+use tokio_rustls::TlsConnector;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tracing::{info, warn};
 
 /// Framing magic for framed WebSocket/TCP stream packets
-pub const WS_RELAY_FRAME_MAGIC: u32 = 0x57534F58; // "WSOX"
+pub const WS_RELAY_FRAME_MAGIC: u32 = 0x5753_4F58; // "WSOX"
 
 /// CDN Edge Relay Profile configuration
 #[derive(Debug, Clone)]
 pub struct CdnEdgeConfig {
-    /// Public CDN Domain (e.g., "relay.arvan.mydomain.ir" or "edge.parspack.mydomain.ir")
     pub edge_domain: String,
-    /// Resolved SocketAddr of the CDN Anycast IP or edge proxy
     pub edge_addr: SocketAddr,
-    /// Port (typically 443 for HTTPS / WSS)
     pub port: u16,
-    /// WebSocket path on CDN edge (e.g. "/ws/v1/relay")
     pub ws_path: String,
-    /// Optional fake Host header to pass through CDN SNI routing
     pub custom_host_header: Option<String>,
-    /// Heartbeat keepalive interval to prevent CDN middlebox idle disconnect
+    pub use_tls: bool,
+    pub sni_split_offset: Option<usize>,
+    pub split_delay_ms: u64,
     pub keepalive_interval: Duration,
 }
 
@@ -38,8 +47,75 @@ impl Default for CdnEdgeConfig {
             port: 443,
             ws_path: "/ws/v1/relay".to_string(),
             custom_host_header: None,
+            use_tls: true,
+            sni_split_offset: Some(3),
+            split_delay_ms: 4,
             keepalive_interval: Duration::from_secs(15),
         }
+    }
+}
+
+/// TCP stream wrapper that fragments the first outbound write (TLS ClientHello) at `split_offset`.
+pub struct FragmentedTcpStream<S> {
+    inner: S,
+    split_offset: Option<usize>,
+    split_delay: Duration,
+    first_write_done: bool,
+}
+
+impl<S> FragmentedTcpStream<S> {
+    pub fn new(inner: S, split_offset: Option<usize>, split_delay: Duration) -> Self {
+        Self {
+            inner,
+            split_offset,
+            split_delay,
+            first_write_done: false,
+        }
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for FragmentedTcpStream<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for FragmentedTcpStream<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        if !self.first_write_done
+            && let Some(offset) = self.split_offset
+            && offset > 0
+            && buf.len() > offset
+        {
+            match Pin::new(&mut self.inner).poll_write(cx, &buf[..offset]) {
+                Poll::Ready(Ok(n)) => {
+                    self.first_write_done = true;
+                    if !self.split_delay.is_zero() {
+                        std::thread::sleep(self.split_delay.min(Duration::from_millis(20)));
+                    }
+                    return Poll::Ready(Ok(n));
+                }
+                other => return other,
+            }
+        }
+        self.first_write_done = true;
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
     }
 }
 
@@ -53,7 +129,7 @@ pub struct CdnTunnelStats {
     pub reconnects: AtomicU64,
 }
 
-/// Client tunnel for streaming packets through an Iranian CDN edge or TCP reverse-proxy
+/// Client tunnel streaming packets through an Edge CDN via real TLS 1.3 + RFC 6455 WebSocket
 pub struct CdnEdgeTunnelClient {
     config: CdnEdgeConfig,
     local_node_id: NodeId,
@@ -71,30 +147,18 @@ impl CdnEdgeTunnelClient {
         }
     }
 
-    /// Craft standard HTTP/1.1 WebSocket Upgrade request formatted for CDN proxies (Arvan / ParsPack)
-    pub fn build_ws_upgrade_request(&self) -> Vec<u8> {
+    pub fn build_ws_uri(&self) -> String {
+        let scheme = if self.config.use_tls { "wss" } else { "ws" };
         let host = self
             .config
             .custom_host_header
             .as_deref()
             .unwrap_or(&self.config.edge_domain);
-
-        format!(
-            "GET {} HTTP/1.1\r\n\
-             Host: {}\r\n\
-             Upgrade: websocket\r\n\
-             Connection: Upgrade\r\n\
-             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
-             Sec-WebSocket-Version: 13\r\n\
-             X-Oxide-Node-Id: {}\r\n\
-             \r\n",
-            self.config.ws_path, host, self.local_node_id
-        )
-        .into_bytes()
+        format!("{}://{}:{}{}", scheme, host, self.config.port, self.config.ws_path)
     }
 
     /// Encode a WirePacket into length-prefixed CDN relay framing:
-    /// [Magic (4B) | Target NodeId (16B) | Payload Len (4B) | Payload]
+    /// `[Magic (4B) | Target NodeId (16B) | Payload Len (4B) | Payload]`
     pub fn encode_frame(target_node: NodeId, packet: &WirePacket) -> Vec<u8> {
         let raw_pkt = packet.to_bytes();
         let mut buf = BytesMut::with_capacity(24 + raw_pkt.len());
@@ -116,16 +180,25 @@ impl CdnEdgeTunnelClient {
         }
         let target_node = NodeId::from_bytes(buf[4..20].try_into().ok()?);
         let payload_len = u32::from_le_bytes([buf[20], buf[21], buf[22], buf[23]]) as usize;
-
         if buf.len() < 24 + payload_len {
             return None;
         }
-
         let packet = WirePacket::from_bytes(&buf[24..24 + payload_len]).ok()?;
         Some((target_node, packet, 24 + payload_len))
     }
 
-    /// Connect and initiate bidirectional streaming over CDN Edge TCP/WSS tunnel
+    fn build_tls_connector() -> TlsConnector {
+        let root_store = rustls::RootCertStore::empty();
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let cfg = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .expect("valid TLS versions")
+            .with_root_certificates(root_store)
+            .with_no_client_auth();
+        TlsConnector::from(Arc::new(cfg))
+    }
+
+    /// Connect and initiate bidirectional RFC 6455 WebSocket streaming over TLS/TCP
     pub async fn start_streaming(
         self: Arc<Self>,
         outbound_rx: mpsc::Receiver<(NodeId, WirePacket)>,
@@ -140,110 +213,120 @@ impl CdnEdgeTunnelClient {
         tokio::spawn(async move {
             loop {
                 info!(
-                    "Connecting to CDN edge '{}:{}' via WSS transport...",
-                    config.edge_domain, config.port
+                    "Connecting to CDN edge '{}:{}' (TLS={})...",
+                    config.edge_domain, config.port, config.use_tls
                 );
 
-                match TcpStream::connect(config.edge_addr).await {
-                    Ok(mut stream) => {
-                        let req = this.build_ws_upgrade_request();
-                        if let Err(e) = stream.write_all(&req).await {
-                            warn!("Failed sending WS upgrade to CDN edge: {}", e);
-                            tokio::time::sleep(Duration::from_secs(2)).await;
-                            continue;
-                        }
+                let Ok(tcp) = TcpStream::connect(config.edge_addr).await else {
+                    warn!("Failed TCP connect to CDN edge {}", config.edge_addr);
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    continue;
+                };
 
-                        let mut resp_buf = [0u8; 1024];
-                        match stream.read(&mut resp_buf).await {
-                            Ok(n) if n > 0 => {
-                                let resp_str = String::from_utf8_lossy(&resp_buf[..n]);
-                                if !resp_str.contains("101 Switching Protocols")
-                                    && !resp_str.contains("200 OK")
-                                {
-                                    warn!("CDN Edge did not return 101/200: {}", resp_str);
-                                    tokio::time::sleep(Duration::from_secs(2)).await;
-                                    continue;
-                                }
-                            }
-                            _ => {
-                                warn!("Failed to read CDN edge handshake response");
-                                tokio::time::sleep(Duration::from_secs(2)).await;
-                                continue;
-                            }
-                        }
+                let frag = FragmentedTcpStream::new(
+                    tcp,
+                    config.sni_split_offset,
+                    Duration::from_millis(config.split_delay_ms),
+                );
 
-                        connected.store(true, Ordering::Relaxed);
-                        stats.reconnects.fetch_add(1, Ordering::Relaxed);
-                        info!("Connected to CDN Edge Relay successfully");
+                let ws_uri = this.build_ws_uri();
+                let Ok(mut req) = ws_uri.into_client_request() else {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    continue;
+                };
+                if let Ok(val) = this.local_node_id.to_string().parse() {
+                    req.headers_mut().insert("X-Oxide-Node-Id", val);
+                }
 
-                        let (mut reader, mut writer) = stream.into_split();
-
-                        // Task: Send outbound packets to CDN Edge
-                        let stats_tx = stats.clone();
-                        let rx_clone = outbound_rx.clone();
-                        let send_task = tokio::spawn(async move {
-                            loop {
-                                let next_item = {
-                                    let mut lock = rx_clone.lock().await;
-                                    lock.recv().await
-                                };
-                                match next_item {
-                                    Some((target, packet)) => {
-                                        let frame = Self::encode_frame(target, &packet);
-                                        if writer.write_all(&frame).await.is_err() {
-                                            break;
-                                        }
-                                        stats_tx.packets_sent.fetch_add(1, Ordering::Relaxed);
-                                        stats_tx
-                                            .bytes_sent
-                                            .fetch_add(frame.len() as u64, Ordering::Relaxed);
-                                    }
-                                    None => break,
-                                }
-                            }
-                        });
-
-                        // Task: Receive inbound packets from CDN Edge
-                        let stats_rx = stats.clone();
-                        let in_tx = inbound_tx.clone();
-                        let mut recv_buf = Vec::with_capacity(65536);
-                        let mut temp = [0u8; 8192];
-
-                        loop {
-                            match reader.read(&mut temp).await {
-                                Ok(0) => break,
-                                Ok(n) => {
-                                    recv_buf.extend_from_slice(&temp[..n]);
-                                    while let Some((from_node, packet, consumed)) =
-                                        Self::decode_frame(&recv_buf)
-                                    {
-                                        stats_rx.packets_received.fetch_add(1, Ordering::Relaxed);
-                                        stats_rx
-                                            .bytes_received
-                                            .fetch_add(consumed as u64, Ordering::Relaxed);
-                                        let _ = in_tx.send((from_node, packet)).await;
-                                        recv_buf.drain(..consumed);
-                                    }
-                                }
-                                Err(_) => break,
-                            }
-                        }
-
-                        send_task.abort();
-                        connected.store(false, Ordering::Relaxed);
-                        warn!("CDN Edge connection dropped. Reconnecting in 2 seconds...");
-                        tokio::time::sleep(Duration::from_secs(2)).await;
-                    }
-                    Err(e) => {
-                        warn!(
-                            "Failed to connect to CDN edge {}: {}. Retrying...",
-                            config.edge_addr, e
-                        );
+                if config.use_tls {
+                    let connector = Self::build_tls_connector();
+                    let sni = config
+                        .custom_host_header
+                        .as_deref()
+                        .unwrap_or(&config.edge_domain)
+                        .to_string();
+                    let Ok(server_name) = rustls::pki_types::ServerName::try_from(sni) else {
                         tokio::time::sleep(Duration::from_secs(3)).await;
+                        continue;
+                    };
+                    match connector.connect(server_name, frag).await {
+                        Ok(tls_stream) => {
+                            if let Ok((ws_stream, _)) =
+                                tokio_tungstenite::client_async(req, tls_stream).await
+                            {
+                                Self::pump_ws(
+                                    ws_stream,
+                                    &stats,
+                                    &connected,
+                                    &outbound_rx,
+                                    &inbound_tx,
+                                )
+                                .await;
+                            }
+                        }
+                        Err(e) => warn!("CDN TLS handshake failed: {}", e),
                     }
+                } else if let Ok((ws_stream, _)) =
+                    tokio_tungstenite::client_async(req, frag).await
+                {
+                    Self::pump_ws(ws_stream, &stats, &connected, &outbound_rx, &inbound_tx).await;
+                }
+
+                connected.store(false, Ordering::Relaxed);
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        });
+    }
+
+    async fn pump_ws<S>(
+        ws_stream: tokio_tungstenite::WebSocketStream<S>,
+        stats: &Arc<CdnTunnelStats>,
+        connected: &Arc<AtomicBool>,
+        outbound_rx: &Arc<tokio::sync::Mutex<mpsc::Receiver<(NodeId, WirePacket)>>>,
+        inbound_tx: &mpsc::Sender<(NodeId, WirePacket)>,
+    ) where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        connected.store(true, Ordering::Relaxed);
+        stats.reconnects.fetch_add(1, Ordering::Relaxed);
+        let (mut ws_sink, mut ws_recv) = ws_stream.split();
+
+        let stats_tx = stats.clone();
+        let rx_clone = outbound_rx.clone();
+        let send_task = tokio::spawn(async move {
+            loop {
+                let next_item = {
+                    let mut lock = rx_clone.lock().await;
+                    lock.recv().await
+                };
+                match next_item {
+                    Some((target, packet)) => {
+                        let frame = Self::encode_frame(target, &packet);
+                        let len = frame.len() as u64;
+                        if ws_sink.send(Message::Binary(frame.into())).await.is_err() {
+                            break;
+                        }
+                        stats_tx.packets_sent.fetch_add(1, Ordering::Relaxed);
+                        stats_tx.bytes_sent.fetch_add(len, Ordering::Relaxed);
+                    }
+                    None => break,
                 }
             }
         });
+
+        while let Some(Ok(msg)) = ws_recv.next().await {
+            if let Message::Binary(bin) = msg
+                && let Some((from_node, packet, consumed)) = Self::decode_frame(&bin)
+            {
+                stats.packets_received.fetch_add(1, Ordering::Relaxed);
+                stats
+                    .bytes_received
+                    .fetch_add(consumed as u64, Ordering::Relaxed);
+                let _ = inbound_tx.send((from_node, packet)).await;
+            }
+        }
+
+        send_task.abort();
     }
 
     pub fn is_connected(&self) -> bool {
@@ -260,6 +343,7 @@ mod tests {
     use super::*;
     use bytes::Bytes;
     use oxide_core::PacketType;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[test]
     fn test_cdn_edge_frame_roundtrip() {
@@ -278,7 +362,7 @@ mod tests {
     }
 
     #[test]
-    fn test_ws_upgrade_request_format() {
+    fn test_ws_uri_formatting() {
         let client = CdnEdgeTunnelClient::new(
             CdnEdgeConfig {
                 edge_domain: "arvan.oxide.ir".to_string(),
@@ -287,12 +371,24 @@ mod tests {
             },
             NodeId::new(),
         );
+        assert_eq!(client.build_ws_uri(), "wss://edge.parspack.com:443/ws/v1/relay");
+    }
 
-        let req_bytes = client.build_ws_upgrade_request();
-        let req_str = String::from_utf8_lossy(&req_bytes);
+    #[tokio::test]
+    async fn test_client_hello_fragmentation_splits_initial_write() {
+        let (a, mut b) = tokio::io::duplex(256);
+        let mut frag = FragmentedTcpStream::new(a, Some(3), Duration::ZERO);
 
-        assert!(req_str.contains("Host: edge.parspack.com"));
-        assert!(req_str.contains("Upgrade: websocket"));
-        assert!(req_str.contains("Connection: Upgrade"));
+        let n1 = frag.write(b"CLIENT_HELLO_SNI").await.unwrap();
+        assert_eq!(n1, 3);
+
+        let mut first = [0u8; 32];
+        let r1 = b.read(&mut first).await.unwrap();
+        assert_eq!(&first[..r1], b"CLI");
+
+        frag.write_all(b"ENT_HELLO_SNI").await.unwrap();
+        let mut rest = [0u8; 32];
+        let r2 = b.read(&mut rest).await.unwrap();
+        assert_eq!(&rest[..r2], b"ENT_HELLO_SNI");
     }
 }

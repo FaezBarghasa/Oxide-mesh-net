@@ -20,6 +20,8 @@ pub enum IpcRequest {
     Netcheck,
     SetVhostRoute { hostname: String, target_port: u16 },
     ListVhostRoutes,
+    Serve { port: u16, alias: Option<String> },
+    Funnel { port: u16, hostname: Option<String> },
 }
 
 /// Response messages returned from Daemon to CLI
