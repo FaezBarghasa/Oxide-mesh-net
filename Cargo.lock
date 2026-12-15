@@ -6348,14 +6348,15 @@ dependencies = [
  "dioxus-ssr",
  "futures-channel",
  "futures-util",
+ "js-sys",
  "postcard",
  "serde",
  "serde_json",
- "time",
  "tokio",
  "tokio-tungstenite 0.30.0",
  "tracing",
- "uuid",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]

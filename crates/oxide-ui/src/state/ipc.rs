@@ -139,6 +139,54 @@ pub fn dispatch_command(tx: &Option<UnboundedSender<ControlCommand>>, cmd: Contr
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+pub async fn run_ws_bridge(
+    mut state: dioxus::prelude::Signal<AppState>,
+    mut cmd_rx: UnboundedReceiver<ControlCommand>,
+    config: IpcBridgeConfig,
+) {
+    use dioxus::prelude::WritableExt;
+    use futures_util::StreamExt;
+    use wasm_bindgen::{JsCast, closure::Closure};
+    use web_sys::{BinaryType, MessageEvent, WebSocket};
+
+    let Ok(ws) = WebSocket::new(&config.ws_url) else {
+        state.write().ws_status = WsConnectionStatus::Disconnected;
+        return;
+    };
+    ws.set_binary_type(BinaryType::Arraybuffer);
+
+    let onmessage = Closure::<dyn FnMut(MessageEvent)>::new(move |evt: MessageEvent| {
+        if let Ok(abuf) = evt.data().dyn_into::<js_sys::ArrayBuffer>() {
+            let u8_arr = js_sys::Uint8Array::new(&abuf);
+            let bytes = u8_arr.to_vec();
+            if let Ok(frame) = StateReconciler::decode_frame_postcard(&bytes) {
+                let mut s = state.write();
+                match frame {
+                    WsServerFrame::Delta(d) => StateReconciler::apply_delta(&mut s, *d),
+                    WsServerFrame::Ack(a) => StateReconciler::apply_ack(&mut s, a),
+                }
+            }
+        } else if let Some(txt) = evt.data().as_string() {
+            if let Ok(frame) = StateReconciler::decode_frame_json(&txt) {
+                let mut s = state.write();
+                match frame {
+                    WsServerFrame::Delta(d) => StateReconciler::apply_delta(&mut s, *d),
+                    WsServerFrame::Ack(a) => StateReconciler::apply_ack(&mut s, a),
+                }
+            }
+        }
+    });
+    ws.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));
+    onmessage.forget();
+
+    while let Some(cmd) = cmd_rx.next().await {
+        if let Ok(bytes) = StateReconciler::encode_command_postcard(&cmd) {
+            let _ = ws.send_with_u8_array(&bytes);
+        }
+    }
+}
+
 #[cfg(all(
     not(target_arch = "wasm32"),
     any(feature = "desktop", feature = "server")

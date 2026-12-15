@@ -705,9 +705,14 @@ impl IpcHandler for DaemonEngine {
                 }
             }
             IpcRequest::SshStart { target } => {
+                if self.transport_handle_fast().is_none() {
+                    return IpcResponse::Error {
+                        error: format!("No active QUIC transport for Oxide-SSH target '{target}'"),
+                    };
+                }
                 let _pty = crate::services::PtyStreamController::new();
                 IpcResponse::Success {
-                    message: format!("Oxide-SSH PTY session initialized for '{target}'"),
+                    message: format!("Oxide-SSH QUIC channel ready for '{target}'"),
                 }
             }
             IpcRequest::DropSend {
@@ -716,6 +721,11 @@ impl IpcHandler for DaemonEngine {
                 size_bytes,
                 blake3_hex,
             } => {
+                if self.transport_handle_fast().is_none() {
+                    return IpcResponse::Error {
+                        error: format!("No active QUIC transport for Oxide-Drop target '{target}'"),
+                    };
+                }
                 let _streamer = crate::services::DropStreamer;
                 IpcResponse::Success {
                     message: format!(

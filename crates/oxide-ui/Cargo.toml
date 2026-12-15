@@ -23,10 +23,13 @@ tokio = { workspace = true, optional = true }
 tokio-tungstenite = { workspace = true, optional = true }
 futures-util = "0.3"
 futures-channel = "0.3"
-uuid = { workspace = true }
-time = { workspace = true }
 tracing = { workspace = true }
 blake3 = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = ["WebSocket", "MessageEvent", "BinaryType", "CloseEvent", "ErrorEvent", "Window"] }
 
 [features]
 default = ["desktop"]

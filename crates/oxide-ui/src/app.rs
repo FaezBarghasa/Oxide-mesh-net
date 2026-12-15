@@ -22,9 +22,8 @@ pub fn App() -> Element {
         let (tx, _rx) = create_command_channel();
         cmd_tx_sig.set(Some(tx));
         #[cfg(all(
-            not(target_arch = "wasm32"),
             not(feature = "demo-mock"),
-            any(feature = "desktop", feature = "server")
+            any(target_arch = "wasm32", feature = "desktop", feature = "server")
         ))]
         {
             spawn(async move {
