@@ -12,7 +12,10 @@ use actix_web::{App, HttpServer, middleware, web};
 use actix_web_prometheus::PrometheusMetricsBuilder;
 use mqtt_broker::{Broker, BrokerServer};
 use oxide_core::MeshName;
+use oxide_crypto::DeviceIdentityKey;
+use std::net::Ipv4Addr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use tokio::sync::mpsc;
 use tracing::{error, info};
 
@@ -22,6 +25,8 @@ pub struct Coordinator {
     http_handle: Option<ServerHandle>,
     auth_service: Arc<AuthService>,
     storage: Arc<Storage>,
+    signing_key: Arc<DeviceIdentityKey>,
+    ipam_next_host: Arc<AtomicU32>,
     shutdown_tx: Option<mpsc::Sender<()>>,
 }
 
@@ -36,6 +41,8 @@ impl Coordinator {
             http_handle: None,
             auth_service,
             storage,
+            signing_key: Arc::new(DeviceIdentityKey::generate()),
+            ipam_next_host: Arc::new(AtomicU32::new(2)), // 100.64.0.2+
             shutdown_tx: None,
         })
     }
@@ -85,6 +92,8 @@ impl Coordinator {
         let http_config = self.config.http.clone();
         let auth_service = self.auth_service.clone();
         let storage = self.storage.clone();
+        let signing_key = self.signing_key.clone();
+        let ipam_next_host = self.ipam_next_host.clone();
         let mesh_name = MeshName::new(&self.config.mesh_name)
             .map_err(|e| CoordinatorError::Internal(e.to_string()))?;
 
@@ -108,6 +117,8 @@ impl Coordinator {
                 auth: auth_service.clone(),
                 storage: storage.clone(),
                 mesh_name: mesh_name.clone(),
+                signing_key: signing_key.clone(),
+                ipam_next_host: ipam_next_host.clone(),
             };
 
             App::new()
@@ -182,4 +193,17 @@ pub struct AppState {
     pub auth: Arc<AuthService>,
     pub storage: Arc<Storage>,
     pub mesh_name: MeshName,
+    pub signing_key: Arc<DeviceIdentityKey>,
+    pub ipam_next_host: Arc<AtomicU32>,
+}
+
+impl AppState {
+    /// Allocate a unique overlay IPv4 address from the `100.64.0.0/10` CGNAT pool.
+    pub fn allocate_overlay_ipv4(&self) -> Ipv4Addr {
+        let offset = self.ipam_next_host.fetch_add(1, Ordering::Relaxed);
+        let base: u32 = u32::from(Ipv4Addr::new(100, 64, 0, 0));
+        let host_mask: u32 = (1 << 22) - 1;
+        let ip_u32 = base | ((offset & host_mask).max(2));
+        Ipv4Addr::from(ip_u32)
+    }
 }

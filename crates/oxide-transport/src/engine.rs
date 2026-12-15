@@ -224,7 +224,14 @@ impl TransportEngine {
                     tokio::spawn(async move {
                         if let Ok(connection) = incoming.await {
                             let remote = connection.remote_address();
-                            let node_id = NodeId::new();
+                            let node_id = connection
+                                .peer_identity()
+                                .and_then(|id| {
+                                    id.downcast::<Vec<rustls::pki_types::CertificateDer<'static>>>()
+                                        .ok()
+                                })
+                                .and_then(|certs| certs.first().map(crate::config::node_id_from_cert_der))
+                                .unwrap_or_else(NodeId::new);
                             let state = ConnectionState {
                                 connection,
                                 node_id,

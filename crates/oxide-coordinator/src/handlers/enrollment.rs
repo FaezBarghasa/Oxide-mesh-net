@@ -13,6 +13,7 @@ pub struct EnrollRequest {
     pub token: String,
     pub identity_pub: String, // Base58 encoded DeviceIdentityPublicKey
     pub session_pub: String,  // Base58 encoded SessionPublicKey
+    pub proof_signature_hex: Option<String>, // Ed25519 signature over `token || ":" || session_pub`
     pub endpoints: Vec<Endpoint>,
     pub capabilities: NodeCapabilities,
     pub display_name: Option<String>,
@@ -44,17 +45,31 @@ pub async fn enroll(
     // Validate enrollment token
     let (mesh_name, capabilities) = data.auth.validate_enrollment_token(&req.token).await?;
 
-    // Parse public keys
-    let _identity_pub = DeviceIdentityPublicKey::from_str(&req.identity_pub)
+    // Parse public keys and verify proof-of-possession if supplied
+    let identity_pub = DeviceIdentityPublicKey::from_str(&req.identity_pub)
         .map_err(|_| CoordinatorError::Auth("Invalid identity public key".into()))?;
     let _session_pub = SessionPublicKey::from_str(&req.session_pub)
         .map_err(|_| CoordinatorError::Auth("Invalid session public key".into()))?;
 
-    // Generate node ID
-    let node_id = NodeId::new();
+    if let Some(sig_hex) = &req.proof_signature_hex {
+        let sig_bytes = hex::decode(sig_hex)
+            .map_err(|_| CoordinatorError::Auth("Invalid proof signature hex".into()))?;
+        let arr: [u8; 64] = sig_bytes
+            .try_into()
+            .map_err(|_| CoordinatorError::Auth("Invalid proof signature length".into()))?;
+        let sig = oxide_crypto::keys::DeviceSignature::from_bytes(&arr)
+            .map_err(|_| CoordinatorError::Auth("Malformed proof signature".into()))?;
+        let challenge = format!("{}:{}", req.token, req.session_pub);
+        data.auth
+            .verify_device_signature(&identity_pub, challenge.as_bytes(), &sig)?;
+    }
 
-    // Assign overlay IPs (simplified - would use IPAM in reality)
-    let overlay_ips = vec!["100.64.0.1".to_string()]; // Placeholder
+    // Deterministically bind NodeId to the Ed25519 identity key
+    let node_id = identity_pub.derive_node_id();
+
+    // Allocate unique CGNAT overlay IP from 100.64.0.0/10 IPAM
+    let assigned_ip = data.allocate_overlay_ipv4();
+    let overlay_ips = vec![assigned_ip.to_string()];
 
     // Generate JWT token
     let jwt_token = data

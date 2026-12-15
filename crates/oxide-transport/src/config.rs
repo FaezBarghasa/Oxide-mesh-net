@@ -30,6 +30,12 @@ pub struct TransportConfig {
     pub server_key: Option<PrivateKeyDer<'static>>,
     /// Client root CA certificates
     pub root_certs: Vec<CertificateDer<'static>>,
+    /// Client TLS certificate for mTLS
+    pub client_cert: Option<CertificateDer<'static>>,
+    /// Client TLS private key for mTLS
+    pub client_key: Option<PrivateKeyDer<'static>>,
+    /// Require mTLS client authentication on server
+    pub require_client_auth: bool,
     /// ALPN protocols
     pub alpn: Vec<Vec<u8>>,
 }
@@ -47,6 +53,9 @@ impl Clone for TransportConfig {
             server_cert: self.server_cert.clone(),
             server_key: self.server_key.as_ref().map(|k| k.clone_key()),
             root_certs: self.root_certs.clone(),
+            client_cert: self.client_cert.clone(),
+            client_key: self.client_key.as_ref().map(|k| k.clone_key()),
+            require_client_auth: self.require_client_auth,
             alpn: self.alpn.clone(),
         }
     }
@@ -65,6 +74,9 @@ impl Default for TransportConfig {
             server_cert: None,
             server_key: None,
             root_certs: Vec::new(),
+            client_cert: None,
+            client_key: None,
+            require_client_auth: true,
             alpn: vec![b"oxide-mesh/1".to_vec()],
         }
     }
@@ -88,7 +100,15 @@ impl CongestionControl {
     }
 }
 
-/// Build client configuration
+/// Derive a deterministic `NodeId` from a peer's TLS certificate DER.
+pub fn node_id_from_cert_der(cert: &CertificateDer<'_>) -> oxide_core::NodeId {
+    let hash = blake3::hash(cert.as_ref());
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&hash.as_bytes()[..16]);
+    oxide_core::NodeId::from_bytes(bytes)
+}
+
+/// Build client configuration with `aws-lc-rs` provider and optional mTLS identity
 pub fn make_client_config(config: &TransportConfig) -> Result<ClientConfig, TransportError> {
     let mut root_store = rustls::RootCertStore::empty();
     for cert in &config.root_certs {
@@ -97,9 +117,18 @@ pub fn make_client_config(config: &TransportConfig) -> Result<ClientConfig, Tran
             .map_err(|e| TransportError::Config(e.to_string()))?;
     }
 
-    let mut client_crypto = rustls::ClientConfig::builder()
-        .with_root_certificates(root_store)
-        .with_no_client_auth();
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let builder = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| TransportError::Config(e.to_string()))?
+        .with_root_certificates(root_store);
+
+    let mut client_crypto = match (&config.client_cert, &config.client_key) {
+        (Some(cert), Some(key)) => builder
+            .with_client_auth_cert(vec![cert.clone()], key.clone_key())
+            .map_err(|e| TransportError::Config(e.to_string()))?,
+        _ => builder.with_no_client_auth(),
+    };
 
     client_crypto.alpn_protocols = config.alpn.clone();
 
@@ -119,7 +148,7 @@ pub fn make_client_config(config: &TransportConfig) -> Result<ClientConfig, Tran
     Ok(client_config)
 }
 
-/// Build server configuration
+/// Build server configuration with `aws-lc-rs` provider and mTLS when `root_certs` are provided
 pub fn make_server_config(config: &TransportConfig) -> Result<ServerConfig, TransportError> {
     let cert = config
         .server_cert
@@ -130,10 +159,31 @@ pub fn make_server_config(config: &TransportConfig) -> Result<ServerConfig, Tran
         .as_ref()
         .ok_or_else(|| TransportError::Config("Missing server key".into()))?;
 
-    let mut server_crypto = rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(vec![cert.clone()], key.clone_key())
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let base_builder = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
         .map_err(|e| TransportError::Config(e.to_string()))?;
+
+    let mut server_crypto = if config.require_client_auth && !config.root_certs.is_empty() {
+        let mut root_store = rustls::RootCertStore::empty();
+        for rc in &config.root_certs {
+            root_store
+                .add(rc.clone())
+                .map_err(|e| TransportError::Config(e.to_string()))?;
+        }
+        let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(root_store))
+            .build()
+            .map_err(|e| TransportError::Config(e.to_string()))?;
+        base_builder
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(vec![cert.clone()], key.clone_key())
+            .map_err(|e| TransportError::Config(e.to_string()))?
+    } else {
+        base_builder
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.clone()], key.clone_key())
+            .map_err(|e| TransportError::Config(e.to_string()))?
+    };
 
     server_crypto.alpn_protocols = config.alpn.clone();
 

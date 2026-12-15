@@ -224,21 +224,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "actix-web-httpauth"
-version = "0.8.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7cc7d1a844a6e987662f0cb5a2a7571cde1def4581a8dd2b9ccb1fd326e84cac"
-dependencies = [
- "actix-utils",
- "actix-web",
- "base64 0.23.1",
- "futures-core",
- "futures-util",
- "log",
- "pin-project-lite",
-]
-
-[[package]]
 name = "actix-web-prometheus"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6137,7 +6122,6 @@ dependencies = [
  "actix-files",
  "actix-rt",
  "actix-web",
- "actix-web-httpauth",
  "actix-web-prometheus",
  "actix-ws",
  "anyhow",
@@ -6156,7 +6140,6 @@ dependencies = [
  "oxide-crypto",
  "oxide-protocol",
  "parking_lot 0.12.5",
- "postcard",
  "prometheus",
  "proptest",
  "serde",

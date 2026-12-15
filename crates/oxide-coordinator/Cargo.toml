@@ -15,7 +15,6 @@ tokio = { workspace = true }
 mqtt-broker = { workspace = true }
 mqtt-packet = { workspace = true }
 actix-web = "4.9"
-actix-web-httpauth = "0.8"
 actix-files = "0.7.0"
 actix-rt = "2.8"
 actix-web-prometheus = "0.1.2"
@@ -38,7 +37,6 @@ time = { workspace = true }
 uuid = { workspace = true, features = ["v4", "v7", "serde", "fast-rng"] }
 cfg-if = { workspace = true }
 parking_lot = { workspace = true }
-postcard = { workspace = true }
 
 
 surrealdb = { workspace = true }

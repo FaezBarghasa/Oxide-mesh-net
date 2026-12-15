@@ -194,9 +194,8 @@ impl AuthService {
             .map_err(|e| CoordinatorError::Auth(e.to_string()))
     }
 
-    /// Extract node ID from request
+    /// Extract authenticated node ID strictly from Bearer JWT
     pub fn extract_node_id(&self, req: &actix_web::HttpRequest) -> Result<NodeId> {
-        // Try Authorization header
         if let Some(auth_header) = req.headers().get("Authorization")
             && let Ok(auth_str) = auth_header.to_str()
             && let Some(token) = auth_str.strip_prefix("Bearer ")
@@ -206,15 +205,9 @@ impl AuthService {
                 .map_err(|_| CoordinatorError::Auth("Invalid node ID in token".into()));
         }
 
-        // Try X-Node-ID header
-        if let Some(node_id_header) = req.headers().get("X-Node-ID")
-            && let Ok(node_id_str) = node_id_header.to_str()
-        {
-            return NodeId::from_str(node_id_str)
-                .map_err(|_| CoordinatorError::Auth("Invalid node ID header".into()));
-        }
-
-        Err(CoordinatorError::Auth("Missing authentication".into()))
+        Err(CoordinatorError::Auth(
+            "Missing or invalid Bearer Authorization header".into(),
+        ))
     }
 }
 

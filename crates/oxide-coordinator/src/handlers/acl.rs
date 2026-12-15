@@ -114,7 +114,10 @@ pub async fn update_acl(
             })
             .collect(),
         timestamp: chrono::Utc::now().timestamp(),
-        signature: oxide_crypto::keys::DeviceSignature::from_bytes(&[0; 64]).unwrap(),
+        signature: {
+            let msg = format!("{}:{}:{}", new_version, req.default_action as u8, req.rules.len());
+            data.signing_key.sign(msg.as_bytes())
+        },
     };
 
     data.storage.set_acl_policy(&policy).await?;
@@ -129,7 +132,7 @@ pub async fn delete_acl(data: web::Data<AppState>) -> Result<impl Responder> {
         default_action: AclAction::Allow,
         rules: vec![],
         timestamp: chrono::Utc::now().timestamp(),
-        signature: oxide_crypto::keys::DeviceSignature::from_bytes(&[0; 64]).unwrap(),
+        signature: data.signing_key.sign(b"acl-reset-v0"),
     };
     data.storage.set_acl_policy(&policy).await?;
     Ok(HttpResponse::NoContent().finish())

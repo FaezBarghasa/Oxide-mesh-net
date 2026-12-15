@@ -37,6 +37,8 @@ async fn setup_test_app_state() -> AppState {
         auth: auth_service,
         storage,
         mesh_name,
+        signing_key: Arc::new(oxide_crypto::DeviceIdentityKey::generate()),
+        ipam_next_host: Arc::new(std::sync::atomic::AtomicU32::new(2)),
     }
 }
 
