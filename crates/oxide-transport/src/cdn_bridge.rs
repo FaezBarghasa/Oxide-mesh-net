@@ -154,7 +154,10 @@ impl CdnEdgeTunnelClient {
             .custom_host_header
             .as_deref()
             .unwrap_or(&self.config.edge_domain);
-        format!("{}://{}:{}{}", scheme, host, self.config.port, self.config.ws_path)
+        format!(
+            "{}://{}:{}{}",
+            scheme, host, self.config.port, self.config.ws_path
+        )
     }
 
     /// Encode a WirePacket into length-prefixed CDN relay framing:
@@ -266,8 +269,7 @@ impl CdnEdgeTunnelClient {
                         }
                         Err(e) => warn!("CDN TLS handshake failed: {}", e),
                     }
-                } else if let Ok((ws_stream, _)) =
-                    tokio_tungstenite::client_async(req, frag).await
+                } else if let Ok((ws_stream, _)) = tokio_tungstenite::client_async(req, frag).await
                 {
                     Self::pump_ws(ws_stream, &stats, &connected, &outbound_rx, &inbound_tx).await;
                 }
@@ -371,7 +373,10 @@ mod tests {
             },
             NodeId::new(),
         );
-        assert_eq!(client.build_ws_uri(), "wss://edge.parspack.com:443/ws/v1/relay");
+        assert_eq!(
+            client.build_ws_uri(),
+            "wss://edge.parspack.com:443/ws/v1/relay"
+        );
     }
 
     #[tokio::test]

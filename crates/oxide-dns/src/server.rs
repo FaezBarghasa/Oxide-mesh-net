@@ -152,7 +152,8 @@ impl MagicDnsServer {
         resp[2] = 0x81;
         resp[3] = 0x80;
 
-        if qclass == 1 && qtype == 1
+        if qclass == 1
+            && qtype == 1
             && let Some(ip4) = self.lookup_a(&qname)
         {
             resp[6] = 0;
@@ -166,7 +167,8 @@ impl MagicDnsServer {
             return Some(resp);
         }
 
-        if qclass == 1 && qtype == 28
+        if qclass == 1
+            && qtype == 28
             && let Some(ip6) = self.lookup_aaaa(&qname)
         {
             resp[6] = 0;

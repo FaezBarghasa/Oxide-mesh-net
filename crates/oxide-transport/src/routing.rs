@@ -292,8 +292,7 @@ impl L1DirectMappedCache {
     pub fn get(&self, ip: OverlayIp) -> Option<RouteTarget> {
         let set_idx = Self::set_index(ip);
         let set = &self.sets[set_idx];
-        for way in 0..L1_WAYS {
-            let e = &set[way];
+        for e in set {
             if e.valid && e.epoch == self.current_epoch && e.ip == ip {
                 return Some(e.target);
             }
@@ -308,9 +307,9 @@ impl L1DirectMappedCache {
         let set = &mut self.sets[set_idx];
 
         // Update existing or empty slot first
-        for way in 0..L1_WAYS {
-            if !set[way].valid || set[way].epoch != epoch || set[way].ip == ip {
-                set[way] = L1Entry {
+        for entry in set.iter_mut() {
+            if !entry.valid || entry.epoch != epoch || entry.ip == ip {
+                *entry = L1Entry {
                     ip,
                     target,
                     epoch,

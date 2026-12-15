@@ -133,7 +133,11 @@ impl DaemonEngine {
     }
 
     /// Build `mqtt-tokio` client options for coordinator signaling
-    pub fn build_signaling_options(&self, broker_host: &str, port: u16) -> mqtt_tokio::ClientOptions {
+    pub fn build_signaling_options(
+        &self,
+        broker_host: &str,
+        port: u16,
+    ) -> mqtt_tokio::ClientOptions {
         mqtt_tokio::ClientOptions::new(self.config.node_id.to_string(), broker_host, port)
     }
 
@@ -277,7 +281,7 @@ impl DaemonEngine {
                         engine.set_transport_handle(t_handle).await;
                         tokio::spawn(async move {
                             let _keep = t_engine;
-                            futures_util::future::pending::<()>().await;
+                            std::future::pending::<()>().await;
                         });
                     }
                     Err(e) => warn!("TransportEngine start warning: {}", e),
@@ -337,24 +341,23 @@ impl DaemonEngine {
                                     };
                                     if let Some(route) =
                                         eng.process_tun_packet_fast(pkt_slice, &mut l1)
+                                        && let Some(handle) = eng.transport_handle_fast()
                                     {
-                                        if let Some(handle) = eng.transport_handle_fast() {
-                                            seq = seq.wrapping_add(1);
-                                            let pkt_type = if (pkt_slice[0] >> 4) == 6 {
-                                                oxide_core::PacketType::Ipv6
-                                            } else {
-                                                oxide_core::PacketType::Ipv4
-                                            };
-                                            if let Ok(wire_pkt) = oxide_protocol::WirePacket::new(
-                                                pkt_type,
-                                                seq,
-                                                bytes::Bytes::copy_from_slice(pkt_slice),
-                                            ) {
-                                                let _ = handle.send_datagram_fast(
-                                                    route.node_id,
-                                                    bytes::Bytes::from(wire_pkt.to_bytes()),
-                                                );
-                                            }
+                                        seq = seq.wrapping_add(1);
+                                        let pkt_type = if (pkt_slice[0] >> 4) == 6 {
+                                            oxide_core::PacketType::Ipv6
+                                        } else {
+                                            oxide_core::PacketType::Ipv4
+                                        };
+                                        if let Ok(wire_pkt) = oxide_protocol::WirePacket::new(
+                                            pkt_type,
+                                            seq,
+                                            bytes::Bytes::copy_from_slice(pkt_slice),
+                                        ) {
+                                            let _ = handle.send_datagram_fast(
+                                                route.node_id,
+                                                bytes::Bytes::from(wire_pkt.to_bytes()),
+                                            );
                                         }
                                     }
                                 }
@@ -434,6 +437,15 @@ impl DaemonEngine {
 
         info!("Oxide Daemon data plane initialized successfully");
         Ok(())
+    }
+
+    /// Poll DPLPMTUD state machine and sync lock-free atomic PMTU
+    pub async fn poll_pmtu_probe(&self) -> Option<u16> {
+        let mut guard = self.dplpmtud.lock().await;
+        let probe = guard.poll_probe(Instant::now());
+        self.confirmed_pmtu
+            .store(guard.confirmed_pmtu(), Ordering::Relaxed);
+        probe
     }
 
     /// Update routing table atomically
@@ -612,18 +624,22 @@ impl IpcHandler for DaemonEngine {
                     .parse()
                     .unwrap_or_else(|_| std::net::SocketAddr::from(([127, 0, 0, 1], port)));
                 self.vhost_router.set_route(&domain, target_addr).await;
-                self.funnel_service.lock().await.register_service(
-                    crate::services::ServeRule {
+                self.funnel_service
+                    .lock()
+                    .await
+                    .register_service(crate::services::ServeRule {
                         service_name: domain.clone(),
                         local_target: target_addr,
                         protocol: crate::services::ServiceProtocol::Http,
                         mesh_alias: domain.clone(),
                         allow_funnel: false,
                         public_hostname: None,
-                    },
-                );
+                    });
                 IpcResponse::Success {
-                    message: format!("Registered Oxide-Serve: http://{} -> {}", domain, target_addr),
+                    message: format!(
+                        "Registered Oxide-Serve: http://{} -> {}",
+                        domain, target_addr
+                    ),
                 }
             }
             IpcRequest::Funnel { port, hostname } => {
@@ -635,18 +651,22 @@ impl IpcHandler for DaemonEngine {
                     .parse()
                     .unwrap_or_else(|_| std::net::SocketAddr::from(([127, 0, 0, 1], port)));
                 self.vhost_router.set_route(&host, target_addr).await;
-                self.funnel_service.lock().await.register_service(
-                    crate::services::ServeRule {
+                self.funnel_service
+                    .lock()
+                    .await
+                    .register_service(crate::services::ServeRule {
                         service_name: host.clone(),
                         local_target: target_addr,
                         protocol: crate::services::ServiceProtocol::Https,
                         mesh_alias: host.clone(),
                         allow_funnel: true,
                         public_hostname: Some(host.clone()),
-                    },
-                );
+                    });
                 IpcResponse::Success {
-                    message: format!("Registered Oxide-Funnel: https://{} -> {}", host, target_addr),
+                    message: format!(
+                        "Registered Oxide-Funnel: https://{} -> {}",
+                        host, target_addr
+                    ),
                 }
             }
         }

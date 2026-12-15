@@ -160,7 +160,7 @@ pub fn make_server_config(config: &TransportConfig) -> Result<ServerConfig, Tran
         .ok_or_else(|| TransportError::Config("Missing server key".into()))?;
 
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let base_builder = rustls::ServerConfig::builder_with_provider(provider)
+    let base_builder = rustls::ServerConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
         .map_err(|e| TransportError::Config(e.to_string()))?;
 
@@ -171,9 +171,12 @@ pub fn make_server_config(config: &TransportConfig) -> Result<ServerConfig, Tran
                 .add(rc.clone())
                 .map_err(|e| TransportError::Config(e.to_string()))?;
         }
-        let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(root_store))
-            .build()
-            .map_err(|e| TransportError::Config(e.to_string()))?;
+        let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+            Arc::new(root_store),
+            provider.clone(),
+        )
+        .build()
+        .map_err(|e| TransportError::Config(e.to_string()))?;
         base_builder
             .with_client_cert_verifier(verifier)
             .with_single_cert(vec![cert.clone()], key.clone_key())

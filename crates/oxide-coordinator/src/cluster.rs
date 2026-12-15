@@ -308,7 +308,10 @@ mod tests {
                 approved_at: 1750000000,
             },
         };
-        let (t, ok) = follower.append_entries(1, 0, 0, vec![rec], 1).await.unwrap();
+        let (t, ok) = follower
+            .append_entries(1, 0, 0, vec![rec], 1)
+            .await
+            .unwrap();
         assert_eq!(t, 1);
         assert!(ok);
         assert_eq!(follower.commit_index().await, 1);

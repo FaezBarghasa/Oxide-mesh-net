@@ -46,7 +46,10 @@ pub async fn splice_unauthorized_probe<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    debug!("Reality: splicing unauthorized probe to {}", fallback_target);
+    debug!(
+        "Reality: splicing unauthorized probe to {}",
+        fallback_target
+    );
     let mut upstream = TcpStream::connect(fallback_target).await?;
     if !initial_bytes.is_empty() {
         upstream.write_all(initial_bytes).await?;
@@ -77,7 +80,10 @@ mod tests {
         let mut sid_auth = valid_id.clone();
         sid_auth.extend_from_slice(&[0u8; 28]);
         let hello_auth = build_synthetic_client_hello(&sid_auth);
-        assert!(is_authorized_reality_probe(&hello_auth, std::slice::from_ref(&valid_id)));
+        assert!(is_authorized_reality_probe(
+            &hello_auth,
+            std::slice::from_ref(&valid_id)
+        ));
 
         let hello_scanner = build_synthetic_client_hello(&[0x00; 32]);
         assert!(!is_authorized_reality_probe(&hello_scanner, &[valid_id]));

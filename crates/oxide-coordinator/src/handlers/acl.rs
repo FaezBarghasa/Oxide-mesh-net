@@ -115,7 +115,12 @@ pub async fn update_acl(
             .collect(),
         timestamp: chrono::Utc::now().timestamp(),
         signature: {
-            let msg = format!("{}:{}:{}", new_version, req.default_action as u8, req.rules.len());
+            let msg = format!(
+                "{}:{}:{}",
+                new_version,
+                req.default_action as u8,
+                req.rules.len()
+            );
             data.signing_key.sign(msg.as_bytes())
         },
     };

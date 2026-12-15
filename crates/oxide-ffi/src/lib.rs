@@ -105,6 +105,7 @@ pub unsafe extern "C" fn oxide_adopt_tun_fd(
             if dup_fd < 0 {
                 return OXIDE_ERR_PACKET_DROPPED;
             }
+            let _guard = context.runtime.enter();
             match oxide_tun::platform::linux::LinuxTunDevice::from_raw_fd(
                 "oxide-adopted".into(),
                 dup_fd,
@@ -270,6 +271,13 @@ mod tests {
             assert!(s.contains("overlay_ipv4"));
             assert!(s.contains("100.64.0.42"));
 
+            #[cfg(unix)]
+            {
+                use std::os::fd::AsRawFd;
+                let (sock_a, _sock_b) = std::os::unix::net::UnixStream::pair().unwrap();
+                assert_eq!(oxide_adopt_tun_fd(ctx, sock_a.as_raw_fd(), 1420), OXIDE_OK);
+            }
+            #[cfg(not(unix))]
             assert_eq!(oxide_adopt_tun_fd(ctx, 42, 1420), OXIDE_OK);
 
             oxide_free_string(status_ptr);

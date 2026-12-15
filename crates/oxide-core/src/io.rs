@@ -15,7 +15,11 @@ pub trait NetClock: Send + Sync {
 /// Abstract UDP / datagram socket for production (`tokio::net::UdpSocket`) or `SimNet`.
 pub trait PacketSocket: Send + Sync {
     fn local_addr(&self) -> io::Result<SocketAddr>;
-    fn send_to(&self, buf: &[u8], target: SocketAddr) -> impl Future<Output = io::Result<usize>> + Send;
+    fn send_to(
+        &self,
+        buf: &[u8],
+        target: SocketAddr,
+    ) -> impl Future<Output = io::Result<usize>> + Send;
     fn recv_from(
         &self,
         buf: &mut [u8],

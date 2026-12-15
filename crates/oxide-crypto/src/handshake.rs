@@ -103,7 +103,9 @@ impl HandshakeState {
     /// Initiator message 1: `-> e, es, s, ss`
     pub fn write_message_1(&mut self, payload: &[u8]) -> Result<Vec<u8>> {
         if !self.is_initiator || self.phase != HandshakePhase::Init {
-            return Err(CryptoError::InvalidParameter("Invalid state for msg1 write".into()));
+            return Err(CryptoError::InvalidParameter(
+                "Invalid state for msg1 write".into(),
+            ));
         }
         let rs_pub = self
             .rs_pub
@@ -160,11 +162,15 @@ impl HandshakeState {
     /// Responder reads message 1: `<- e, es, s, ss`
     pub fn read_message_1(&mut self, msg: &[u8]) -> Result<Vec<u8>> {
         if self.is_initiator || self.phase != HandshakePhase::Init {
-            return Err(CryptoError::InvalidParameter("Invalid state for msg1 read".into()));
+            return Err(CryptoError::InvalidParameter(
+                "Invalid state for msg1 read".into(),
+            ));
         }
         // Minimum: 32 (e_pub) + 48 (enc s_pub) + 16 (enc empty payload tag) = 96 bytes
         if msg.len() < 32 + 48 + 16 {
-            return Err(CryptoError::InvalidParameter("Noise IK msg1 too short".into()));
+            return Err(CryptoError::InvalidParameter(
+                "Noise IK msg1 too short".into(),
+            ));
         }
 
         let mut re_bytes = [0u8; 32];
@@ -189,7 +195,9 @@ impl HandshakeState {
         mix_hash(&mut self.h, enc_s);
 
         if rs_bytes_vec.len() != 32 {
-            return Err(CryptoError::InvalidKeyFormat("Invalid static key len".into()));
+            return Err(CryptoError::InvalidKeyFormat(
+                "Invalid static key len".into(),
+            ));
         }
         let mut rs_arr = [0u8; 32];
         rs_arr.copy_from_slice(&rs_bytes_vec);
@@ -221,7 +229,9 @@ impl HandshakeState {
     /// Responder message 2: `-> e, ee, se`
     pub fn write_message_2(&mut self, payload: &[u8]) -> Result<Vec<u8>> {
         if self.is_initiator || self.phase != HandshakePhase::Message1Processed {
-            return Err(CryptoError::InvalidParameter("Invalid state for msg2 write".into()));
+            return Err(CryptoError::InvalidParameter(
+                "Invalid state for msg2 write".into(),
+            ));
         }
         let re_pub = self
             .e_pub
@@ -267,10 +277,14 @@ impl HandshakeState {
     /// Initiator reads message 2: `<- e, ee, se`
     pub fn read_message_2(&mut self, msg: &[u8]) -> Result<Vec<u8>> {
         if !self.is_initiator || self.phase != HandshakePhase::Message1Processed {
-            return Err(CryptoError::InvalidParameter("Invalid state for msg2 read".into()));
+            return Err(CryptoError::InvalidParameter(
+                "Invalid state for msg2 read".into(),
+            ));
         }
         if msg.len() < 32 + 16 {
-            return Err(CryptoError::InvalidParameter("Noise IK msg2 too short".into()));
+            return Err(CryptoError::InvalidParameter(
+                "Noise IK msg2 too short".into(),
+            ));
         }
         let our_e = self
             .e_priv

@@ -374,7 +374,11 @@ mod tests {
         let peer_b_local = ipv4(10, 0, 0, 20, 51820);
 
         world.register_host(peer_a_local.ip(), peer_a_pub, SimNatKind::PortRestricted);
-        world.register_host(peer_b_local.ip(), peer_b_local.ip(), SimNatKind::OpenInternet);
+        world.register_host(
+            peer_b_local.ip(),
+            peer_b_local.ip(),
+            SimNatKind::OpenInternet,
+        );
 
         let sock_a = world.bind_socket(peer_a_local);
         let sock_b = world.bind_socket(peer_b_local);

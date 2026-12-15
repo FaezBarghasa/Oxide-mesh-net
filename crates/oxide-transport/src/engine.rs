@@ -79,11 +79,6 @@ enum TransportCommand {
         node_id: NodeId,
         response: oneshot::Sender<()>,
     },
-    SendDatagram {
-        node_id: NodeId,
-        packet: WirePacket,
-        response: oneshot::Sender<Result<()>>,
-    },
     OpenStream {
         node_id: NodeId,
         response: oneshot::Sender<Result<SendStream>>,
@@ -277,9 +272,16 @@ impl TransportEngine {
                                     id.downcast::<Vec<rustls::pki_types::CertificateDer<'static>>>()
                                         .ok()
                                 })
-                                .and_then(|certs| certs.first().map(crate::config::node_id_from_cert_der))
+                                .and_then(|certs| {
+                                    certs.first().map(crate::config::node_id_from_cert_der)
+                                })
                                 .unwrap_or_else(NodeId::new);
-                            Self::publish_datapath_insert(&datapath, node_id, connection.clone(), remote);
+                            Self::publish_datapath_insert(
+                                &datapath,
+                                node_id,
+                                connection.clone(),
+                                remote,
+                            );
                             let state = ConnectionState {
                                 connection,
                                 node_id,
@@ -358,17 +360,9 @@ impl TransportEngine {
                     let _ = response.send(result);
                 }
                 TransportCommand::Disconnect { node_id, response } => {
-                    Self::disconnect_inner(&connections, &endpoint_by_addr, &datapath, node_id).await;
+                    Self::disconnect_inner(&connections, &endpoint_by_addr, &datapath, node_id)
+                        .await;
                     let _ = response.send(());
-                }
-                TransportCommand::SendDatagram {
-                    node_id,
-                    packet,
-                    response,
-                } => {
-                    let result =
-                        Self::send_datagram_inner(&connections, &stats, node_id, packet).await;
-                    let _ = response.send(result);
                 }
                 TransportCommand::OpenStream { node_id, response } => {
                     let result = Self::open_stream_inner(&connections, node_id).await;

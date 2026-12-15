@@ -326,7 +326,8 @@ impl TunDevice for LinuxTunDevice {
         let total_len = std::mem::size_of::<RtAddrReq>() as u32;
         req.nh.nlmsg_len = total_len;
         req.nh.nlmsg_type = libc::RTM_NEWADDR;
-        req.nh.nlmsg_flags = (libc::NLM_F_REQUEST | libc::NLM_F_CREATE | libc::NLM_F_REPLACE) as u16;
+        req.nh.nlmsg_flags =
+            (libc::NLM_F_REQUEST | libc::NLM_F_CREATE | libc::NLM_F_REPLACE) as u16;
         req.nh.nlmsg_seq = 1;
         req.ifa.ifa_family = libc::AF_INET6 as u8;
         req.ifa.ifa_prefixlen = prefix_len;
