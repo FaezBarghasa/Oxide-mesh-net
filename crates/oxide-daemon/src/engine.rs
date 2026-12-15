@@ -26,6 +26,8 @@ use crate::ipc::protocol::{
     DaemonStatusDto, IpcRequest, IpcResponse, PeerStatusDto, RouteEntryDto,
 };
 use crate::ipc::socket::{IpcHandler, SecureIpcServer};
+use crate::ipc::ws_server::{WsControlServer, WsDaemonState};
+use oxide_dns::server::{MagicDnsConfig, MagicDnsServer};
 
 /// Daemon Master Controller
 pub struct DaemonEngine {
@@ -38,6 +40,8 @@ pub struct DaemonEngine {
     port_hopper: Arc<PortHopper>,
     magicsock: Arc<MagicsockEngine>,
     dns_watchdog: Option<Arc<tokio::sync::Mutex<DnsWatchdog>>>,
+    magic_dns: Arc<MagicDnsServer>,
+    ws_state: Arc<WsDaemonState>,
     vhost_router: Arc<crate::services::VirtualHostRouter>,
     funnel_service: Arc<tokio::sync::Mutex<crate::services::FunnelService>>,
     packet_arena: Arc<PacketArena>,
@@ -97,6 +101,15 @@ impl DaemonEngine {
             crate::services::FunnelService::new(),
         ));
         let packet_arena = PacketArena::new(64);
+        let magic_dns = Arc::new(MagicDnsServer::new(MagicDnsConfig::default()));
+        let start_time = Instant::now();
+        let ws_state = WsDaemonState::new(
+            start_time,
+            confirmed_pmtu.clone(),
+            rcu_router.clone(),
+            acl_engine.clone(),
+            magic_dns.clone(),
+        );
 
         Self {
             config,
@@ -108,12 +121,29 @@ impl DaemonEngine {
             port_hopper,
             magicsock,
             dns_watchdog,
+            magic_dns,
+            ws_state,
             vhost_router,
             funnel_service,
             packet_arena,
             transport_handle: Arc::new(ArcSwap::from_pointee(None)),
-            start_time: Instant::now(),
+            start_time,
         }
+    }
+
+    /// Build a WebSocket control server bound to `bind_addr`.
+    pub fn ws_server(
+        &self,
+        bind_addr: std::net::SocketAddr,
+        bearer_token: Option<String>,
+        allow_insecure_local: bool,
+    ) -> WsControlServer {
+        WsControlServer::new(bind_addr, bearer_token, allow_insecure_local, self.ws_state.clone())
+    }
+
+    /// Access shared MagicDNS server.
+    pub fn magic_dns(&self) -> &Arc<MagicDnsServer> {
+        &self.magic_dns
     }
 
     /// Set active QUIC transport handle atomically (lock-free)
