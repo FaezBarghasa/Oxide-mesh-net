@@ -6089,10 +6089,7 @@ checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 name = "oxide-acl"
 version = "0.1.0"
 dependencies = [
- "bytemuck",
  "criterion",
- "crossbeam",
- "dashmap",
  "oxide-core",
  "oxide-crypto",
  "parking_lot 0.12.5",
@@ -6101,8 +6098,6 @@ dependencies = [
  "serde_json",
  "smallvec",
  "thiserror 2.0.21",
- "tracing",
- "zerocopy",
 ]
 
 [[package]]
@@ -6168,24 +6163,14 @@ dependencies = [
 name = "oxide-core"
 version = "0.1.0"
 dependencies = [
- "arc-swap",
- "bytes",
  "cfg-if",
  "criterion",
- "crossbeam",
- "dashmap",
- "eyre",
  "libc",
  "once_cell",
- "parking_lot 0.12.5",
  "proptest",
  "serde",
- "serde_json",
- "slab",
  "smallvec",
  "thiserror 2.0.21",
- "time",
- "tracing",
  "uuid",
  "windows 0.58.0",
 ]
@@ -6283,7 +6268,6 @@ name = "oxide-protocol"
 version = "0.1.0"
 dependencies = [
  "blake3",
- "bytemuck",
  "bytes",
  "criterion",
  "oxide-core",
@@ -6292,7 +6276,6 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
- "time",
  "uuid",
  "zerocopy",
 ]
@@ -6343,22 +6326,17 @@ dependencies = [
 name = "oxide-tun"
 version = "0.1.0"
 dependencies = [
- "bytemuck",
  "bytes",
  "cfg-if",
  "criterion",
- "crossbeam",
  "ipnet",
  "libc",
  "parking_lot 0.12.5",
  "proptest",
- "slab",
  "socket2",
  "thiserror 2.0.21",
  "tokio",
- "tracing",
  "windows 0.62.2",
- "zerocopy",
 ]
 
 [[package]]

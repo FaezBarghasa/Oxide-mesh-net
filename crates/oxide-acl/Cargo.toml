@@ -13,13 +13,8 @@ oxide-crypto = { path = "../oxide-crypto" }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-tracing = { workspace = true }
 parking_lot = { workspace = true }
-dashmap = { workspace = true }
-crossbeam = { workspace = true }
 smallvec = { workspace = true }
-zerocopy = { workspace = true, features = ["derive"] }
-bytemuck = { workspace = true, features = ["derive"] }
 
 [dev-dependencies]
 proptest = { workspace = true }

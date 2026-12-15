@@ -392,7 +392,8 @@ impl Clone for LinuxTunQueue {
             .get_ref()
             .try_clone()
             .expect("failed to clone Linux TUN fd");
-        let async_fd = tokio::io::unix::AsyncFd::new(cloned_fd)
+        // SAFETY: `cloned_fd` is a freshly dup'd OwnedFd valid for the lifetime of AsyncFd.
+        let async_fd = unsafe { tokio::io::unix::AsyncFd::register(cloned_fd) }
             .expect("failed to register cloned fd with tokio reactor");
         Self {
             async_fd,
@@ -414,7 +415,9 @@ impl LinuxTunQueue {
             return Err(TunError::Io(std::io::Error::last_os_error()));
         }
 
-        let async_fd = tokio::io::unix::AsyncFd::new(fd).map_err(TunError::Io)?;
+        // SAFETY: `fd` is an OwnedFd valid for the lifetime of AsyncFd.
+        let async_fd = unsafe { tokio::io::unix::AsyncFd::register(fd) }
+            .map_err(|e| TunError::Io(std::io::Error::other(e.to_string())))?;
 
         Ok(Self {
             async_fd,

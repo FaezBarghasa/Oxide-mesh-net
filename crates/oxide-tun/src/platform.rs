@@ -113,7 +113,8 @@ impl AsyncFd {
                     libc::fcntl(owned.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK)
                 };
             }
-            let inner = tokio::io::unix::AsyncFd::new(owned)
+            // SAFETY: `owned` is an OwnedFd valid for the lifetime of AsyncFd.
+            let inner = unsafe { tokio::io::unix::AsyncFd::register(owned) }
                 .expect("failed to register fd with tokio reactor");
             Self {
                 inner,

@@ -14,10 +14,8 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 bytes = { workspace = true }
 zerocopy = { workspace = true, features = ["derive"] }
-bytemuck = { workspace = true, features = ["derive"] }
 thiserror = { workspace = true }
 uuid = { workspace = true, features = ["v4", "v7", "serde", "fast-rng"] }
-time = { workspace = true }
 blake3 = { workspace = true }
 
 [dev-dependencies]

@@ -136,6 +136,9 @@ pub struct DaemonStateDelta {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ControlCommand {
     RequestSnapshot,
+    SetTunnelState {
+        up: bool,
+    },
     SetExitNode {
         node_id: Option<String>,
         allow_lan: bool,
@@ -203,6 +206,7 @@ pub enum WsServerFrame {
 pub struct WsDaemonState {
     pub start_time: Instant,
     pub confirmed_pmtu: Arc<AtomicU16>,
+    pub tunnel_active: AtomicBool,
     pub emergency_wss: AtomicBool,
     pub notifications_enabled: AtomicBool,
     pub active_exit_node: RwLock<Option<String>>,
@@ -287,6 +291,7 @@ impl WsDaemonState {
         Arc::new(Self {
             start_time,
             confirmed_pmtu,
+            tunnel_active: AtomicBool::new(true),
             emergency_wss: AtomicBool::new(false),
             notifications_enabled: AtomicBool::new(true),
             active_exit_node: RwLock::new(None),
@@ -335,7 +340,10 @@ impl WsDaemonState {
             .as_millis() as u64;
 
         let emergency = self.emergency_wss.load(Ordering::Relaxed);
-        let node_state = if emergency {
+        let tunnel_up = self.tunnel_active.load(Ordering::Relaxed);
+        let node_state = if !tunnel_up {
+            NodeState::Offline
+        } else if emergency {
             NodeState::EmergencyObfuscation
         } else {
             NodeState::Connected
@@ -386,6 +394,20 @@ impl WsDaemonState {
                 verified_merkle_seq: None,
                 pty_output: None,
             },
+            ControlCommand::SetTunnelState { up } => {
+                self.tunnel_active.store(up, Ordering::Relaxed);
+                ControlAck {
+                    ok: true,
+                    message: if up {
+                        "Tunnel activated".to_string()
+                    } else {
+                        "Tunnel paused".to_string()
+                    },
+                    dns_resolution: None,
+                    verified_merkle_seq: None,
+                    pty_output: None,
+                }
+            }
             ControlCommand::SetExitNode { node_id, allow_lan } => {
                 *self.active_exit_node.write().await = node_id.clone();
                 ControlAck {

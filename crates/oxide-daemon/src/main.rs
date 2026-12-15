@@ -43,6 +43,14 @@ struct Args {
     /// Disable dynamic TCP MSS clamping
     #[arg(long, default_value_t = false)]
     no_mss_clamp: bool,
+
+    /// WebSocket control bus bind address
+    #[arg(long, default_value = "127.0.0.1:9090")]
+    ws_bind: std::net::SocketAddr,
+
+    /// Allow unauthenticated local WebSocket control (for local CI/Playwright)
+    #[arg(long, default_value_t = false)]
+    allow_insecure_local_ws: bool,
 }
 
 #[tokio::main]
@@ -94,6 +102,39 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let engine = Arc::new(DaemonEngine::new(config));
     DaemonEngine::start(engine.clone()).await?;
 
+    let token_path = std::env::var("XDG_RUNTIME_DIR")
+        .map(|d| PathBuf::from(d).join("oxide-mesh/control.token"))
+        .unwrap_or_else(|_| PathBuf::from("/tmp/oxide-mesh-control.token"));
+    let bearer_token = if args.allow_insecure_local_ws {
+        None
+    } else {
+        let tok = format!(
+            "{:016x}{:016x}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos(),
+            std::process::id()
+        );
+        if let Some(parent) = token_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&token_path, &tok);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&token_path, std::fs::Permissions::from_mode(0o600));
+        }
+        Some(tok)
+    };
+
+    let ws_srv = engine.ws_server(args.ws_bind, bearer_token, args.allow_insecure_local_ws);
+    tokio::spawn(async move {
+        if let Err(e) = ws_srv.run().await {
+            tracing::warn!("WebSocket control server exited: {e}");
+        }
+    });
+
     info!("Oxide Daemon is running. Waiting for shutdown signal...");
 
     // Await termination signal
@@ -117,6 +158,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         info!("Received Ctrl+C; shutting down daemon gracefully...");
     }
 
+    let _ = std::fs::remove_file(&token_path);
     info!("Oxide Daemon terminated cleanly.");
     Ok(())
 }

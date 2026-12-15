@@ -85,6 +85,9 @@ pub struct DaemonStateDelta {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ControlCommand {
     RequestSnapshot,
+    SetTunnelState {
+        up: bool,
+    },
     SetExitNode {
         node_id: Option<String>,
         allow_lan: bool,

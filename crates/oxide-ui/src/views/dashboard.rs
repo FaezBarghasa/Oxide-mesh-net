@@ -31,6 +31,11 @@ pub fn DashboardView(state: Signal<AppState>) -> Element {
     let format_rate = |b: u64| -> String { format!("{}/s", format_bytes(b)) };
 
     let is_connected = app.node_state == NodeState::Connected;
+    let shield_color: &'static str = if is_connected {
+        "var(--accent-emerald)"
+    } else {
+        "var(--text-muted)"
+    };
     let in_rate_str = format_rate(tel.ingress_bytes_sec);
     let out_rate_str = format_rate(tel.egress_bytes_sec);
     let peer_roster_title = format!(
@@ -47,151 +52,136 @@ pub fn DashboardView(state: Signal<AppState>) -> Element {
     };
 
     rsx! {
-        div { style: "display: flex; flex-direction: column; gap: 20px;",
-            // Top Command Banner
-            Card {
-                div { style: "display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px;",
-                    div { style: "display: flex; align-items: center; gap: 16px;",
-                        div {
-                            style: "width: 48px; height: 48px; border-radius: var(--radius-md); background: var(--bg-elevation-2); display: flex; align-items: center; justify-content: center; border: 1px solid var(--border-strong);",
-                            IconShield { size: 24, color: "var(--accent-emerald)" }
-                        }
-                        div {
-                            div { style: "display: flex; align-items: center; gap: 10px;",
-                                h2 { style: "font-size: 18px; font-weight: 700;", "Oxide Mesh Overlay" }
-                                if app.node_state == NodeState::Connected {
-                                    Badge { variant: BadgeVariant::Healthy, "ONLINE" }
-                                } else if app.node_state == NodeState::Connecting {
-                                    Badge { variant: BadgeVariant::Cyan, "CONNECTING" }
-                                } else if app.node_state == NodeState::Disconnecting {
-                                    Badge { variant: BadgeVariant::Warning, "DISCONNECTING" }
-                                } else if app.node_state == NodeState::EmergencyObfuscation {
-                                    Badge { variant: BadgeVariant::Violet, "EMERGENCY OBFUSCATION" }
-                                } else if app.node_state == NodeState::Error {
-                                    Badge { variant: BadgeVariant::Critical, "ERROR" }
-                                } else {
-                                    Badge { variant: BadgeVariant::Muted, "OFFLINE" }
-                                }
+        div { class: "stack-lg",
+            // Compact Tailscale-Grade Status Strip
+            div { class: "status-strip",
+                div { class: "row-gap-md",
+                    div {
+                        style: "width: 38px; height: 38px; border-radius: var(--radius-sm); background: var(--bg-elevation-1); display: flex; align-items: center; justify-content: center; border: 1px solid var(--border-strong);",
+                        IconShield { size: 20, color: shield_color }
+                    }
+                    div {
+                        div { style: "display: flex; align-items: center; gap: 8px; flex-wrap: wrap;",
+                            h2 { style: "font-size: 16px; font-weight: 600; letter-spacing: -0.02em;", "Oxide Mesh" }
+                            if app.node_state == NodeState::Connected {
+                                Badge { variant: BadgeVariant::Healthy, "ONLINE" }
+                            } else if app.node_state == NodeState::Connecting {
+                                Badge { variant: BadgeVariant::Cyan, "CONNECTING" }
+                            } else if app.node_state == NodeState::Disconnecting {
+                                Badge { variant: BadgeVariant::Warning, "DISCONNECTING" }
+                            } else if app.node_state == NodeState::EmergencyObfuscation {
+                                Badge { variant: BadgeVariant::Violet, "STEALTH WSS" }
+                            } else if app.node_state == NodeState::Error {
+                                Badge { variant: BadgeVariant::Critical, "ERROR" }
+                            } else {
+                                Badge { variant: BadgeVariant::Muted, "OFFLINE" }
                             }
-                            div { style: "display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin-top: 6px; font-size: 12px; color: var(--text-secondary); font-family: var(--font-mono);",
+                        }
+                        div { style: "display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin-top: 4px; font-size: 12px; color: var(--text-secondary); font-family: var(--font-mono);",
+                            button {
+                                r#type: "button",
+                                class: "btn btn-ghost",
+                                style: "padding: 2px 6px; font-size: 12px; font-family: var(--font-mono);",
+                                onclick: {
+                                    let ip = tel.overlay_ipv4.clone();
+                                    move |_| {
+                                        state.write().push_toast(
+                                            "Overlay IP Copied",
+                                            format!("{ip} copied to clipboard"),
+                                            ToastType::Info,
+                                        );
+                                    }
+                                },
+                                IconCopy { size: 12 }
+                                "{tel.overlay_ipv4}"
+                            }
+                            span { "MTU {tel.current_mtu}" }
+                            span { "{nat_str}" }
+                            if let Some(exit) = app.exit_nodes.iter().find(|e| e.is_active) {
                                 button {
                                     r#type: "button",
-                                    class: "btn btn-ghost",
-                                    style: "padding: 2px 8px; font-size: 12px; font-family: var(--font-mono);",
-                                    onclick: {
-                                        let ip = tel.overlay_ipv4.clone();
-                                        move |_| {
-                                            state.write().push_toast(
-                                                "Overlay IP Copied",
-                                                format!("{ip} copied to clipboard"),
-                                                ToastType::Info,
-                                            );
-                                        }
-                                    },
-                                    IconCopy { size: 12 }
-                                    "{tel.overlay_ipv4}"
-                                }
-                                span { "IPv6: {tel.overlay_ipv6}" }
-                                span { "MTU: {tel.current_mtu}" }
-                                if let Some(exit) = app.exit_nodes.iter().find(|e| e.is_active) {
-                                    button {
-                                        r#type: "button",
-                                        class: "badge badge-cyan",
-                                        style: "cursor: pointer;",
-                                        onclick: move |_| state.write().current_view = crate::state::ActiveView::Routing,
-                                        "Exit: {exit.hostname}"
-                                    }
+                                    class: "badge badge-muted",
+                                    style: "cursor: pointer;",
+                                    onclick: move |_| state.write().current_view = crate::state::ActiveView::Routing,
+                                    "Exit: {exit.hostname}"
                                 }
                             }
                         }
                     }
+                }
 
-                    div { style: "display: flex; align-items: center; gap: 16px;",
-                        div { style: "text-align: right;",
-                            div { style: "font-size: 11px; text-transform: uppercase; color: var(--text-muted); font-weight: 600;", "NAT Discovery" }
-                            div { style: "font-weight: 600; font-size: 13px; color: var(--accent-cyan);",
-                                "{nat_str}"
-                            }
-                        }
-                        Toggle {
-                            checked: is_connected,
-                            on_toggle: move |checked| {
+                div { class: "row-gap-md",
+                    span { style: "font-size: 12px; color: var(--text-muted);",
+                        if is_connected { "Tunnel Active" } else { "Tunnel Idle" }
+                    }
+                    Toggle {
+                        checked: is_connected,
+                        on_toggle: {
+                            let tx = cmd_tx.clone();
+                            move |checked| {
                                 let mut current = state.write();
                                 current.node_state = if checked { NodeState::Connected } else { NodeState::Offline };
+                                dispatch_command(&tx, ControlCommand::SetTunnelState { up: checked });
                             }
                         }
                     }
                 }
             }
 
-            // Real-time Metrics HUD
-            div { class: "grid-4",
-                div { class: "metric-box",
-                    div { class: "metric-label", "Ingress Bandwidth" }
-                    div { class: "metric-value", style: "color: var(--accent-cyan);", "{in_rate_str}" }
-                    div { style: "font-size: 11px; color: var(--text-secondary); margin-top: 2px;", "{tel.pps_in} PPS In" }
-                    Sparkline {
-                        points: tel.throughput_history.clone(),
-                        stroke_color: "#00f0ff",
-                        fill_color: "rgba(0, 240, 255, 0.12)",
-                    }
-                }
-
-                div { class: "metric-box",
-                    div { class: "metric-label", "Egress Bandwidth" }
-                    div { class: "metric-value", style: "color: var(--accent-emerald);", "{out_rate_str}" }
-                    div { style: "font-size: 11px; color: var(--text-secondary); margin-top: 2px;", "{tel.pps_out} PPS Out" }
-                    Sparkline {
-                        points: tel.throughput_history.iter().map(|v| v * 0.6).collect(),
-                        stroke_color: "#10b981",
-                        fill_color: "rgba(16, 185, 129, 0.12)",
-                    }
-                }
-
-                div { class: "metric-box",
-                    div { class: "metric-label", "Path Latency (Smoothed RTT)" }
-                    div { class: "metric-value", style: "color: var(--accent-amber);", "22.4 ms" }
-                    div { style: "font-size: 11px; color: var(--text-secondary); margin-top: 2px;", "Jitter: ±1.2 ms" }
-                    Sparkline {
-                        points: tel.latency_history.clone(),
-                        stroke_color: "#f59e0b",
-                        fill_color: "rgba(245, 158, 11, 0.12)",
-                    }
-                }
-
-                div { class: "metric-box",
-                    div { class: "metric-label", "Worker Engine Threads" }
-                    div { class: "metric-value", style: "color: var(--accent-violet);", "{tel.active_threads} Cores" }
-                    div { style: "font-size: 11px; color: var(--text-secondary); margin-top: 2px;", "Lockless Ring Buffers Active" }
-                    div { style: "margin-top: 14px; display: flex; gap: 4px;",
-                        for _ in 0..tel.active_threads {
-                            div { style: "flex: 1; height: 16px; border-radius: 2px; background: var(--accent-violet-glow); border: 1px solid rgba(168, 85, 247, 0.4);" }
+            // Bento Split: 62% Live Topology + 38% Unified Telemetry
+            div { class: "bento-split",
+                Card {
+                    title: Some("Live Mesh Topology".to_string()),
+                    MeshTopology {
+                        local_ip: tel.overlay_ipv4.clone(),
+                        peers: app.active_peers.clone(),
+                        on_select_peer: move |p: crate::models::PeerCardData| {
+                            let mut current = state.write();
+                            current.selected_peer_diagnostics = Some(PeerDeepDiagnostics {
+                                peer_id: p.id.clone(),
+                                quic_version: "RFC 9000 (v1)".to_string(),
+                                congestion_algorithm: "BBRv2".to_string(),
+                                bbr_pacing_rate_mbps: 0.0,
+                                bbr_inflight_bytes: 0,
+                                rss_socket_pool_index: 0,
+                                public_key_ed25519: "ed25519:live-session".to_string(),
+                                rekey_interval_secs: 180,
+                                tpm_endorsement_verified: true,
+                                last_ping_rtt_us: Some((p.rtt_ms * 1000.0) as u32),
+                            });
+                            current.is_drawer_open = true;
                         }
                     }
                 }
-            }
 
-            // Live SVG Mesh Topology Graph
-            Card {
-                title: Some("Live Mesh Topology".to_string()),
-                MeshTopology {
-                    local_ip: tel.overlay_ipv4.clone(),
-                    peers: app.active_peers.clone(),
-                    on_select_peer: move |p: crate::models::PeerCardData| {
-                        let mut current = state.write();
-                        current.selected_peer_diagnostics = Some(PeerDeepDiagnostics {
-                            peer_id: p.id.clone(),
-                            quic_version: "RFC 9000 (v1)".to_string(),
-                            congestion_algorithm: "BBRv2".to_string(),
-                            bbr_pacing_rate_mbps: 0.0,
-                            bbr_inflight_bytes: 0,
-                            rss_socket_pool_index: 0,
-                            public_key_ed25519: "ed25519:live-session".to_string(),
-                            rekey_interval_secs: 180,
-                            tpm_endorsement_verified: true,
-                            last_ping_rtt_us: Some((p.rtt_ms * 1000.0) as u32),
-                        });
-                        current.is_drawer_open = true;
+                Card {
+                    title: Some("Link Telemetry".to_string()),
+                    div { class: "stack-md",
+                        div { class: "grid-2",
+                            div { class: "metric-box",
+                                div { class: "metric-label", "Ingress" }
+                                div { class: "metric-value", style: "color: var(--text-primary);", "{in_rate_str}" }
+                                div { style: "font-size: 11px; color: var(--text-muted);", "{tel.pps_in} PPS" }
+                            }
+                            div { class: "metric-box",
+                                div { class: "metric-label", "Egress" }
+                                div { class: "metric-value", style: "color: var(--accent-emerald);", "{out_rate_str}" }
+                                div { style: "font-size: 11px; color: var(--text-muted);", "{tel.pps_out} PPS" }
+                            }
+                        }
+                        Sparkline {
+                            points: tel.throughput_history.clone(),
+                            stroke_color: "var(--accent-emerald)",
+                            fill_color: "var(--accent-emerald-glow)",
+                        }
+                        div { class: "row-between", style: "padding-top: 8px; border-top: 1px solid var(--border-subtle); font-size: 12px;",
+                            span { style: "color: var(--text-muted);", "Worker Threads" }
+                            span { class: "mono-val", "{tel.active_threads} lockless" }
+                        }
+                        div { class: "row-between", style: "font-size: 12px;",
+                            span { style: "color: var(--text-muted);", "Overlay IPv6" }
+                            span { class: "mono-val", "{tel.overlay_ipv6}" }
+                        }
                     }
                 }
             }

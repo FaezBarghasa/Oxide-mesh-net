@@ -12,14 +12,9 @@ tokio = { workspace = true }
 bytes = { workspace = true }
 socket2 = { workspace = true }
 ipnet = { workspace = true }
-tracing = { workspace = true }
 thiserror = { workspace = true }
 parking_lot = { workspace = true }
-crossbeam = { workspace = true }
-slab = { workspace = true }
 cfg-if = { workspace = true }
-zerocopy = { workspace = true, features = ["derive"] }
-bytemuck = { workspace = true, features = ["derive"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
