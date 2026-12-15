@@ -174,11 +174,19 @@ pub fn CommandPalette(mut state: Signal<AppState>) -> Element {
     let q = query().to_lowercase();
     let filtered: Vec<PaletteEntry> = entries
         .into_iter()
-        .filter(|e| q.is_empty() || e.label.to_lowercase().contains(&q) || e.category.to_lowercase().contains(&q))
+        .filter(|e| {
+            q.is_empty()
+                || e.label.to_lowercase().contains(&q)
+                || e.category.to_lowercase().contains(&q)
+        })
         .collect();
 
     let count = filtered.len();
-    let current_idx = if count == 0 { 0 } else { active_idx().min(count - 1) };
+    let current_idx = if count == 0 {
+        0
+    } else {
+        active_idx().min(count - 1)
+    };
 
     rsx! {
         div {

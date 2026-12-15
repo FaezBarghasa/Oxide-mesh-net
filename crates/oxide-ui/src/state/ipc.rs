@@ -1,7 +1,9 @@
 //! IPC & WebSocket state delta reconciler for oxide-ui <-> oxide-daemon
 
 use crate::components::toast::ToastType;
-use crate::models::{ControlAck, ControlCommand, DaemonStateDelta, WsConnectionStatus, WsServerFrame};
+use crate::models::{
+    ControlAck, ControlCommand, DaemonStateDelta, WsConnectionStatus, WsServerFrame,
+};
 use crate::state::AppState;
 use futures_channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
@@ -93,10 +95,10 @@ impl StateReconciler {
         if let Some(dns) = ack.dns_resolution {
             state.dns_query_result = Some(dns);
         }
-        if let Some(seq) = ack.verified_merkle_seq {
-            if !state.verified_merkle_seqs.contains(&seq) {
-                state.verified_merkle_seqs.push(seq);
-            }
+        if let Some(seq) = ack.verified_merkle_seq
+            && !state.verified_merkle_seqs.contains(&seq)
+        {
+            state.verified_merkle_seqs.push(seq);
         }
         if let Some(pty_out) = ack.pty_output {
             state.pty_lines.push(pty_out);
@@ -112,7 +114,11 @@ impl StateReconciler {
         };
         if !ack.message.is_empty() {
             state.push_toast(
-                if ack.ok { "Daemon Synced" } else { "Command Rejected" },
+                if ack.ok {
+                    "Daemon Synced"
+                } else {
+                    "Command Rejected"
+                },
                 ack.message,
                 kind,
             );
@@ -120,8 +126,10 @@ impl StateReconciler {
     }
 }
 
-pub fn create_command_channel() -> (UnboundedSender<ControlCommand>, UnboundedReceiver<ControlCommand>)
-{
+pub fn create_command_channel() -> (
+    UnboundedSender<ControlCommand>,
+    UnboundedReceiver<ControlCommand>,
+) {
     mpsc::unbounded()
 }
 
@@ -131,7 +139,10 @@ pub fn dispatch_command(tx: &Option<UnboundedSender<ControlCommand>>, cmd: Contr
     }
 }
 
-#[cfg(all(not(target_arch = "wasm32"), any(feature = "desktop", feature = "server")))]
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    any(feature = "desktop", feature = "server")
+))]
 pub async fn run_ws_bridge(
     mut state: dioxus::prelude::Signal<AppState>,
     mut cmd_rx: UnboundedReceiver<ControlCommand>,
@@ -139,7 +150,7 @@ pub async fn run_ws_bridge(
 ) {
     use dioxus::prelude::WritableExt;
     use futures_util::{SinkExt, StreamExt};
-    use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
+    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 
     let mut attempt: u32 = 0;
 
@@ -153,10 +164,10 @@ pub async fn run_ws_bridge(
                 return;
             }
         };
-        if let Some(ref token) = config.bearer_token {
-            if let Ok(val) = format!("Bearer {token}").parse() {
-                req.headers_mut().insert("Authorization", val);
-            }
+        if let Some(ref token) = config.bearer_token
+            && let Ok(val) = format!("Bearer {token}").parse()
+        {
+            req.headers_mut().insert("Authorization", val);
         }
 
         match tokio_tungstenite::connect_async(req).await {
@@ -169,7 +180,9 @@ pub async fn run_ws_bridge(
                     s.reconnect_attempts = 0;
                 }
                 let (mut sink, mut stream) = ws_stream.split();
-                if let Ok(bytes) = StateReconciler::encode_command_postcard(&ControlCommand::RequestSnapshot) {
+                if let Ok(bytes) =
+                    StateReconciler::encode_command_postcard(&ControlCommand::RequestSnapshot)
+                {
                     let _ = sink.send(Message::Binary(bytes.into())).await;
                 }
 
@@ -177,10 +190,10 @@ pub async fn run_ws_bridge(
                     tokio::select! {
                         maybe_cmd = cmd_rx.next() => {
                             let Some(cmd) = maybe_cmd else { return; };
-                            if let Ok(bytes) = StateReconciler::encode_command_postcard(&cmd) {
-                                if sink.send(Message::Binary(bytes.into())).await.is_err() {
-                                    break;
-                                }
+                            if let Ok(bytes) = StateReconciler::encode_command_postcard(&cmd)
+                                && sink.send(Message::Binary(bytes.into())).await.is_err()
+                            {
+                                break;
                             }
                         }
                         maybe_msg = stream.next() => {
@@ -189,7 +202,7 @@ pub async fn run_ws_bridge(
                                     if let Ok(frame) = StateReconciler::decode_frame_postcard(&bin) {
                                         let mut s = state.write();
                                         match frame {
-                                            WsServerFrame::Delta(d) => StateReconciler::apply_delta(&mut s, d),
+                                            WsServerFrame::Delta(d) => StateReconciler::apply_delta(&mut s, *d),
                                             WsServerFrame::Ack(a) => StateReconciler::apply_ack(&mut s, a),
                                         }
                                     } else if let Ok(delta) = StateReconciler::decode_delta_postcard(&bin) {
@@ -201,7 +214,7 @@ pub async fn run_ws_bridge(
                                     if let Ok(frame) = StateReconciler::decode_frame_json(&txt) {
                                         let mut s = state.write();
                                         match frame {
-                                            WsServerFrame::Delta(d) => StateReconciler::apply_delta(&mut s, d),
+                                            WsServerFrame::Delta(d) => StateReconciler::apply_delta(&mut s, *d),
                                             WsServerFrame::Ack(a) => StateReconciler::apply_ack(&mut s, a),
                                         }
                                     } else if let Ok(delta) = StateReconciler::decode_delta_json(&txt) {

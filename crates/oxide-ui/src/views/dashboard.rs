@@ -2,7 +2,9 @@
 
 use crate::components::icons::*;
 use crate::components::*;
-use crate::models::{ControlCommand, PeerConnectionVector, PeerDeepDiagnostics, WsConnectionStatus, *};
+use crate::models::{
+    ControlCommand, PeerConnectionVector, PeerDeepDiagnostics, WsConnectionStatus, *,
+};
 use crate::state::{AppState, dispatch_command};
 use dioxus::prelude::*;
 

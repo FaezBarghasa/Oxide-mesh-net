@@ -94,7 +94,7 @@ fn test_postcard_command_and_delta_roundtrip() {
     assert_eq!(decoded, cmd);
 
     let demo = AppState::demo_mock();
-    let frame = WsServerFrame::Delta(oxide_ui::models::DaemonStateDelta {
+    let frame = WsServerFrame::Delta(Box::new(oxide_ui::models::DaemonStateDelta {
         timestamp_ms: 123456,
         node_state: NodeState::Connected,
         telemetry: demo.telemetry,
@@ -106,7 +106,7 @@ fn test_postcard_command_and_delta_roundtrip() {
         merkle_logs: None,
         packet_stream: None,
         footprint: None,
-    });
+    }));
     let frame_bytes = postcard::to_allocvec(&frame).expect("encode frame");
     let decoded_frame = StateReconciler::decode_frame_postcard(&frame_bytes).expect("decode frame");
     assert_eq!(decoded_frame, frame);

@@ -144,6 +144,6 @@ pub struct ControlAck {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum WsServerFrame {
-    Delta(DaemonStateDelta),
+    Delta(Box<DaemonStateDelta>),
     Ack(ControlAck),
 }

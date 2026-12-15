@@ -11,25 +11,42 @@ pub const MAX_IPC_FRAME_SIZE: usize = 16 * 1024 * 1024;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum IpcRequest {
     Status,
-    Up { config_path: Option<String> },
+    Up {
+        config_path: Option<String>,
+    },
     Down,
     Routes,
     Peers,
-    AclReload { rules_json: Option<String> },
+    AclReload {
+        rules_json: Option<String>,
+    },
     Ping,
     Netcheck,
-    SetVhostRoute { hostname: String, target_port: u16 },
+    SetVhostRoute {
+        hostname: String,
+        target_port: u16,
+    },
     ListVhostRoutes,
-    Serve { port: u16, alias: Option<String> },
-    Funnel { port: u16, hostname: Option<String> },
-    SshStart { target: String },
+    Serve {
+        port: u16,
+        alias: Option<String>,
+    },
+    Funnel {
+        port: u16,
+        hostname: Option<String>,
+    },
+    SshStart {
+        target: String,
+    },
     DropSend {
         target: String,
         filename: String,
         size_bytes: u64,
         blake3_hex: String,
     },
-    ResolveDns { query: String },
+    ResolveDns {
+        query: String,
+    },
 }
 
 /// Response messages returned from Daemon to CLI

@@ -149,15 +149,60 @@ impl AppState {
             device_auth: None,
             acl_rules: Vec::new(),
             acl_cells: vec![
-                AclMatrixCell { src_tag: "tag:dev".into(), dst_tag: "tag:dev".into(), is_allowed: true, rules_count: 1 },
-                AclMatrixCell { src_tag: "tag:dev".into(), dst_tag: "tag:gateway".into(), is_allowed: true, rules_count: 1 },
-                AclMatrixCell { src_tag: "tag:dev".into(), dst_tag: "tag:prod".into(), is_allowed: false, rules_count: 1 },
-                AclMatrixCell { src_tag: "tag:gateway".into(), dst_tag: "tag:dev".into(), is_allowed: true, rules_count: 1 },
-                AclMatrixCell { src_tag: "tag:gateway".into(), dst_tag: "tag:gateway".into(), is_allowed: true, rules_count: 1 },
-                AclMatrixCell { src_tag: "tag:gateway".into(), dst_tag: "tag:prod".into(), is_allowed: true, rules_count: 1 },
-                AclMatrixCell { src_tag: "tag:prod".into(), dst_tag: "tag:dev".into(), is_allowed: false, rules_count: 1 },
-                AclMatrixCell { src_tag: "tag:prod".into(), dst_tag: "tag:gateway".into(), is_allowed: true, rules_count: 1 },
-                AclMatrixCell { src_tag: "tag:prod".into(), dst_tag: "tag:prod".into(), is_allowed: true, rules_count: 1 },
+                AclMatrixCell {
+                    src_tag: "tag:dev".into(),
+                    dst_tag: "tag:dev".into(),
+                    is_allowed: true,
+                    rules_count: 1,
+                },
+                AclMatrixCell {
+                    src_tag: "tag:dev".into(),
+                    dst_tag: "tag:gateway".into(),
+                    is_allowed: true,
+                    rules_count: 1,
+                },
+                AclMatrixCell {
+                    src_tag: "tag:dev".into(),
+                    dst_tag: "tag:prod".into(),
+                    is_allowed: false,
+                    rules_count: 1,
+                },
+                AclMatrixCell {
+                    src_tag: "tag:gateway".into(),
+                    dst_tag: "tag:dev".into(),
+                    is_allowed: true,
+                    rules_count: 1,
+                },
+                AclMatrixCell {
+                    src_tag: "tag:gateway".into(),
+                    dst_tag: "tag:gateway".into(),
+                    is_allowed: true,
+                    rules_count: 1,
+                },
+                AclMatrixCell {
+                    src_tag: "tag:gateway".into(),
+                    dst_tag: "tag:prod".into(),
+                    is_allowed: true,
+                    rules_count: 1,
+                },
+                AclMatrixCell {
+                    src_tag: "tag:prod".into(),
+                    dst_tag: "tag:dev".into(),
+                    is_allowed: false,
+                    rules_count: 1,
+                },
+                AclMatrixCell {
+                    src_tag: "tag:prod".into(),
+                    dst_tag: "tag:gateway".into(),
+                    is_allowed: true,
+                    rules_count: 1,
+                },
+                AclMatrixCell {
+                    src_tag: "tag:prod".into(),
+                    dst_tag: "tag:prod".into(),
+                    is_allowed: true,
+                    rules_count: 1,
+                },
             ],
             hsm_status: HardwareSecurityStatus {
                 hsm_type: "Awaiting daemon attestation".to_string(),
@@ -191,7 +236,12 @@ impl AppState {
         }
     }
 
-    pub fn push_toast(&mut self, title: impl Into<String>, message: impl Into<String>, r#type: ToastType) {
+    pub fn push_toast(
+        &mut self,
+        title: impl Into<String>,
+        message: impl Into<String>,
+        r#type: ToastType,
+    ) {
         let id = self.next_toast_id;
         self.next_toast_id = self.next_toast_id.saturating_add(1);
         self.toasts.push(ToastItem {
@@ -402,15 +452,60 @@ impl AppState {
                 },
             ],
             acl_cells: vec![
-                AclMatrixCell { src_tag: "tag:dev".into(), dst_tag: "tag:dev".into(), is_allowed: true, rules_count: 1 },
-                AclMatrixCell { src_tag: "tag:dev".into(), dst_tag: "tag:gateway".into(), is_allowed: true, rules_count: 1 },
-                AclMatrixCell { src_tag: "tag:dev".into(), dst_tag: "tag:prod".into(), is_allowed: false, rules_count: 1 },
-                AclMatrixCell { src_tag: "tag:gateway".into(), dst_tag: "tag:dev".into(), is_allowed: true, rules_count: 1 },
-                AclMatrixCell { src_tag: "tag:gateway".into(), dst_tag: "tag:gateway".into(), is_allowed: true, rules_count: 1 },
-                AclMatrixCell { src_tag: "tag:gateway".into(), dst_tag: "tag:prod".into(), is_allowed: true, rules_count: 1 },
-                AclMatrixCell { src_tag: "tag:prod".into(), dst_tag: "tag:dev".into(), is_allowed: false, rules_count: 1 },
-                AclMatrixCell { src_tag: "tag:prod".into(), dst_tag: "tag:gateway".into(), is_allowed: true, rules_count: 1 },
-                AclMatrixCell { src_tag: "tag:prod".into(), dst_tag: "tag:prod".into(), is_allowed: true, rules_count: 1 },
+                AclMatrixCell {
+                    src_tag: "tag:dev".into(),
+                    dst_tag: "tag:dev".into(),
+                    is_allowed: true,
+                    rules_count: 1,
+                },
+                AclMatrixCell {
+                    src_tag: "tag:dev".into(),
+                    dst_tag: "tag:gateway".into(),
+                    is_allowed: true,
+                    rules_count: 1,
+                },
+                AclMatrixCell {
+                    src_tag: "tag:dev".into(),
+                    dst_tag: "tag:prod".into(),
+                    is_allowed: false,
+                    rules_count: 1,
+                },
+                AclMatrixCell {
+                    src_tag: "tag:gateway".into(),
+                    dst_tag: "tag:dev".into(),
+                    is_allowed: true,
+                    rules_count: 1,
+                },
+                AclMatrixCell {
+                    src_tag: "tag:gateway".into(),
+                    dst_tag: "tag:gateway".into(),
+                    is_allowed: true,
+                    rules_count: 1,
+                },
+                AclMatrixCell {
+                    src_tag: "tag:gateway".into(),
+                    dst_tag: "tag:prod".into(),
+                    is_allowed: true,
+                    rules_count: 1,
+                },
+                AclMatrixCell {
+                    src_tag: "tag:prod".into(),
+                    dst_tag: "tag:dev".into(),
+                    is_allowed: false,
+                    rules_count: 1,
+                },
+                AclMatrixCell {
+                    src_tag: "tag:prod".into(),
+                    dst_tag: "tag:gateway".into(),
+                    is_allowed: true,
+                    rules_count: 1,
+                },
+                AclMatrixCell {
+                    src_tag: "tag:prod".into(),
+                    dst_tag: "tag:prod".into(),
+                    is_allowed: true,
+                    rules_count: 1,
+                },
             ],
 
             hsm_status: HardwareSecurityStatus {

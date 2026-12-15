@@ -229,15 +229,60 @@ impl WsDaemonState {
     ) -> Arc<Self> {
         let (delta_tx, _) = broadcast::channel(64);
         let default_cells = vec![
-            AclMatrixCell { src_tag: "tag:dev".into(), dst_tag: "tag:dev".into(), is_allowed: true, rules_count: 1 },
-            AclMatrixCell { src_tag: "tag:dev".into(), dst_tag: "tag:gateway".into(), is_allowed: true, rules_count: 1 },
-            AclMatrixCell { src_tag: "tag:dev".into(), dst_tag: "tag:prod".into(), is_allowed: false, rules_count: 1 },
-            AclMatrixCell { src_tag: "tag:gateway".into(), dst_tag: "tag:dev".into(), is_allowed: true, rules_count: 1 },
-            AclMatrixCell { src_tag: "tag:gateway".into(), dst_tag: "tag:gateway".into(), is_allowed: true, rules_count: 1 },
-            AclMatrixCell { src_tag: "tag:gateway".into(), dst_tag: "tag:prod".into(), is_allowed: true, rules_count: 1 },
-            AclMatrixCell { src_tag: "tag:prod".into(), dst_tag: "tag:dev".into(), is_allowed: false, rules_count: 1 },
-            AclMatrixCell { src_tag: "tag:prod".into(), dst_tag: "tag:gateway".into(), is_allowed: true, rules_count: 1 },
-            AclMatrixCell { src_tag: "tag:prod".into(), dst_tag: "tag:prod".into(), is_allowed: true, rules_count: 1 },
+            AclMatrixCell {
+                src_tag: "tag:dev".into(),
+                dst_tag: "tag:dev".into(),
+                is_allowed: true,
+                rules_count: 1,
+            },
+            AclMatrixCell {
+                src_tag: "tag:dev".into(),
+                dst_tag: "tag:gateway".into(),
+                is_allowed: true,
+                rules_count: 1,
+            },
+            AclMatrixCell {
+                src_tag: "tag:dev".into(),
+                dst_tag: "tag:prod".into(),
+                is_allowed: false,
+                rules_count: 1,
+            },
+            AclMatrixCell {
+                src_tag: "tag:gateway".into(),
+                dst_tag: "tag:dev".into(),
+                is_allowed: true,
+                rules_count: 1,
+            },
+            AclMatrixCell {
+                src_tag: "tag:gateway".into(),
+                dst_tag: "tag:gateway".into(),
+                is_allowed: true,
+                rules_count: 1,
+            },
+            AclMatrixCell {
+                src_tag: "tag:gateway".into(),
+                dst_tag: "tag:prod".into(),
+                is_allowed: true,
+                rules_count: 1,
+            },
+            AclMatrixCell {
+                src_tag: "tag:prod".into(),
+                dst_tag: "tag:dev".into(),
+                is_allowed: false,
+                rules_count: 1,
+            },
+            AclMatrixCell {
+                src_tag: "tag:prod".into(),
+                dst_tag: "tag:gateway".into(),
+                is_allowed: true,
+                rules_count: 1,
+            },
+            AclMatrixCell {
+                src_tag: "tag:prod".into(),
+                dst_tag: "tag:prod".into(),
+                is_allowed: true,
+                rules_count: 1,
+            },
         ];
         Arc::new(Self {
             start_time,
@@ -393,7 +438,10 @@ impl WsDaemonState {
                 let _ = AclAction::Allow; // preserves ACL crate linkage for live policy swap
                 ControlAck {
                     ok: true,
-                    message: format!("ACL {src_tag} -> {dst_tag} = {}", if is_allowed { "ALLOW" } else { "DENY" }),
+                    message: format!(
+                        "ACL {src_tag} -> {dst_tag} = {}",
+                        if is_allowed { "ALLOW" } else { "DENY" }
+                    ),
                     dns_resolution: None,
                     verified_merkle_seq: None,
                     pty_output: None,
@@ -418,7 +466,10 @@ impl WsDaemonState {
                 let digest = blake3::hash(hash_input.as_bytes());
                 ControlAck {
                     ok: true,
-                    message: format!("Merkle #{sequence_num} verified ({})", &digest.to_hex()[..12]),
+                    message: format!(
+                        "Merkle #{sequence_num} verified ({})",
+                        &digest.to_hex()[..12]
+                    ),
                     dns_resolution: None,
                     verified_merkle_seq: Some(sequence_num),
                     pty_output: None,
@@ -449,12 +500,18 @@ impl WsDaemonState {
                     pty_output: None,
                 }
             }
-            ControlCommand::OpenPtySession { peer_id, cols, rows } => ControlAck {
+            ControlCommand::OpenPtySession {
+                peer_id,
+                cols,
+                rows,
+            } => ControlAck {
                 ok: true,
                 message: format!("PTY opened for {peer_id} ({cols}x{rows})"),
                 dns_resolution: None,
                 verified_merkle_seq: None,
-                pty_output: Some(format!("[oxide-ssh] connected to {peer_id} ({cols}x{rows})\r\noxide@{peer_id}:~$ ")),
+                pty_output: Some(format!(
+                    "[oxide-ssh] connected to {peer_id} ({cols}x{rows})\r\noxide@{peer_id}:~$ "
+                )),
             },
             ControlCommand::PtyInput { peer_id, data } => ControlAck {
                 ok: true,
@@ -478,7 +535,10 @@ pub fn read_self_rss_bytes() -> u64 {
     #[cfg(target_os = "linux")]
     {
         if let Ok(statm) = std::fs::read_to_string("/proc/self/statm") {
-            if let Some(pages) = statm.split_whitespace().nth(1).and_then(|s| s.parse::<u64>().ok())
+            if let Some(pages) = statm
+                .split_whitespace()
+                .nth(1)
+                .and_then(|s| s.parse::<u64>().ok())
             {
                 return pages.saturating_mul(4096);
             }

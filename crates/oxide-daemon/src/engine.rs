@@ -138,7 +138,12 @@ impl DaemonEngine {
         bearer_token: Option<String>,
         allow_insecure_local: bool,
     ) -> WsControlServer {
-        WsControlServer::new(bind_addr, bearer_token, allow_insecure_local, self.ws_state.clone())
+        WsControlServer::new(
+            bind_addr,
+            bearer_token,
+            allow_insecure_local,
+            self.ws_state.clone(),
+        )
     }
 
     /// Access shared MagicDNS server.
