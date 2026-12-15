@@ -293,8 +293,63 @@ impl TunDevice for LinuxTunDevice {
         Ok(())
     }
 
-    fn set_ipv6(&self, _addr: std::net::Ipv6Addr, _prefix_len: u8) -> Result<()> {
-        // IPv6 configuration via rtnetlink is preferred in Linux userspace
+    fn set_ipv6(&self, addr: std::net::Ipv6Addr, prefix_len: u8) -> Result<()> {
+        // Configure IPv6 address directly via Linux NETLINK_ROUTE (RTM_NEWADDR)
+        let ifindex = unsafe {
+            let mut c_name = [0u8; IFNAMSIZ];
+            let nb = self.name.as_bytes();
+            let len = nb.len().min(IFNAMSIZ - 1);
+            c_name[..len].copy_from_slice(&nb[..len]);
+            libc::if_nametoindex(c_name.as_ptr() as *const libc::c_char)
+        };
+        if ifindex == 0 {
+            return Err(TunError::Io(std::io::Error::last_os_error()));
+        }
+
+        let nl_fd = unsafe { libc::socket(libc::AF_NETLINK, libc::SOCK_RAW, libc::NETLINK_ROUTE) };
+        if nl_fd < 0 {
+            return Err(TunError::Io(std::io::Error::last_os_error()));
+        }
+
+        #[repr(C)]
+        struct RtAddrReq {
+            nh: libc::nlmsghdr,
+            ifa: libc::ifaddrmsg,
+            rta_local: libc::rtattr,
+            addr_local: [u8; 16],
+            rta_addr: libc::rtattr,
+            addr_peer: [u8; 16],
+        }
+
+        let octets = addr.octets();
+        let mut req: RtAddrReq = unsafe { std::mem::zeroed() };
+        let total_len = std::mem::size_of::<RtAddrReq>() as u32;
+        req.nh.nlmsg_len = total_len;
+        req.nh.nlmsg_type = libc::RTM_NEWADDR;
+        req.nh.nlmsg_flags = (libc::NLM_F_REQUEST | libc::NLM_F_CREATE | libc::NLM_F_REPLACE) as u16;
+        req.nh.nlmsg_seq = 1;
+        req.ifa.ifa_family = libc::AF_INET6 as u8;
+        req.ifa.ifa_prefixlen = prefix_len;
+        req.ifa.ifa_index = ifindex;
+        req.rta_local.rta_len = (std::mem::size_of::<libc::rtattr>() + 16) as u16;
+        req.rta_local.rta_type = libc::IFA_LOCAL;
+        req.addr_local = octets;
+        req.rta_addr.rta_len = (std::mem::size_of::<libc::rtattr>() + 16) as u16;
+        req.rta_addr.rta_type = libc::IFA_ADDRESS;
+        req.addr_peer = octets;
+
+        let sent = unsafe {
+            libc::send(
+                nl_fd,
+                (&req as *const RtAddrReq) as *const libc::c_void,
+                total_len as usize,
+                0,
+            )
+        };
+        unsafe { libc::close(nl_fd) };
+        if sent < 0 {
+            return Err(TunError::Io(std::io::Error::last_os_error()));
+        }
         Ok(())
     }
 

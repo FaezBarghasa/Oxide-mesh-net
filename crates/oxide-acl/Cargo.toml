@@ -10,12 +10,9 @@ description = "SIMD-accelerated ACL and microsegmentation engine for oxide-mesh-
 [dependencies]
 oxide-core = { path = "../oxide-core" }
 oxide-crypto = { path = "../oxide-crypto" }
-oxide-protocol = { path = "../oxide-protocol" }
-tokio = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-anyhow = "1.0"
 tracing = { workspace = true }
 parking_lot = { workspace = true }
 dashmap = { workspace = true }
@@ -23,7 +20,6 @@ crossbeam = { workspace = true }
 smallvec = { workspace = true }
 zerocopy = { workspace = true, features = ["derive"] }
 bytemuck = { workspace = true, features = ["derive"] }
-ahash = "0.8"
 
 [dev-dependencies]
 proptest = { workspace = true }

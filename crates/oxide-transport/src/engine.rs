@@ -1,9 +1,11 @@
 //! QUIC transport engine for unreliable datagram transport
 
 use crate::{
+    arena::PeerAtomicCounters,
     config::{TransportConfig, make_client_config, make_server_config},
     error::{Result, TransportError},
 };
+use arc_swap::ArcSwap;
 use bytes::Bytes;
 use oxide_core::NodeId;
 use oxide_protocol::WirePacket;
@@ -50,11 +52,20 @@ pub enum TransportEvent {
     },
 }
 
-/// Transport handle for sending data
+/// Lock-free per-peer datapath entry stored in `ArcSwap`
+pub struct PeerDatapath {
+    pub node_id: NodeId,
+    pub connection: Connection,
+    pub remote_endpoint: SocketAddr,
+    pub counters: PeerAtomicCounters,
+}
+
+/// Transport handle for lock-free zero-oneshot data-plane sending
 #[derive(Clone)]
 pub struct TransportHandle {
     event_tx: broadcast::Sender<TransportEvent>,
     command_tx: mpsc::UnboundedSender<TransportCommand>,
+    datapath: Arc<ArcSwap<HashMap<NodeId, Arc<PeerDatapath>>>>,
 }
 
 /// Internal transport commands
@@ -122,6 +133,7 @@ pub struct TransportEngine {
     endpoint: Option<Endpoint>,
     connections: Arc<RwLock<HashMap<NodeId, ConnectionState>>>,
     endpoint_by_addr: Arc<RwLock<HashMap<SocketAddr, NodeId>>>,
+    datapath: Arc<ArcSwap<HashMap<NodeId, Arc<PeerDatapath>>>>,
     event_tx: broadcast::Sender<TransportEvent>,
     command_rx: Option<mpsc::UnboundedReceiver<TransportCommand>>,
     stats: Arc<RwLock<TransportStats>>,
@@ -133,12 +145,14 @@ impl TransportEngine {
     pub fn new(config: TransportConfig) -> Result<(Self, TransportHandle)> {
         let (event_tx, _) = broadcast::channel(4096);
         let (command_tx, command_rx) = mpsc::unbounded_channel();
+        let datapath = Arc::new(ArcSwap::from_pointee(HashMap::new()));
 
         let engine = Self {
             config,
             endpoint: None,
             connections: Arc::new(RwLock::new(HashMap::new())),
             endpoint_by_addr: Arc::new(RwLock::new(HashMap::new())),
+            datapath: datapath.clone(),
             event_tx: event_tx.clone(),
             command_rx: Some(command_rx),
             stats: Arc::new(RwLock::new(TransportStats::default())),
@@ -148,9 +162,38 @@ impl TransportEngine {
         let handle = TransportHandle {
             event_tx,
             command_tx,
+            datapath,
         };
 
         Ok((engine, handle))
+    }
+
+    fn publish_datapath_insert(
+        datapath: &ArcSwap<HashMap<NodeId, Arc<PeerDatapath>>>,
+        node_id: NodeId,
+        connection: Connection,
+        remote_endpoint: SocketAddr,
+    ) {
+        let mut next = (**datapath.load()).clone();
+        next.insert(
+            node_id,
+            Arc::new(PeerDatapath {
+                node_id,
+                connection,
+                remote_endpoint,
+                counters: PeerAtomicCounters::new(1420),
+            }),
+        );
+        datapath.store(Arc::new(next));
+    }
+
+    fn publish_datapath_remove(
+        datapath: &ArcSwap<HashMap<NodeId, Arc<PeerDatapath>>>,
+        node_id: &NodeId,
+    ) {
+        let mut next = (**datapath.load()).clone();
+        next.remove(node_id);
+        datapath.store(Arc::new(next));
     }
 
     /// Start the transport engine
@@ -174,6 +217,7 @@ impl TransportEngine {
         // Start command processor
         let connections = self.connections.clone();
         let endpoint_by_addr = self.endpoint_by_addr.clone();
+        let datapath = self.datapath.clone();
         let stats = self.stats.clone();
         let event_tx = self.event_tx.clone();
         let endpoint_clone = endpoint.clone();
@@ -183,6 +227,7 @@ impl TransportEngine {
             Self::command_processor(
                 connections,
                 endpoint_by_addr,
+                datapath,
                 stats,
                 event_tx,
                 endpoint_clone,
@@ -210,6 +255,7 @@ impl TransportEngine {
         if self.config.server_cert.is_some() {
             let connections = self.connections.clone();
             let endpoint_by_addr = self.endpoint_by_addr.clone();
+            let datapath = self.datapath.clone();
             let stats = self.stats.clone();
             let event_tx = self.event_tx.clone();
             let endpoint_in = endpoint.clone();
@@ -218,6 +264,7 @@ impl TransportEngine {
                 while let Some(incoming) = endpoint_in.accept().await {
                     let connections = connections.clone();
                     let endpoint_by_addr = endpoint_by_addr.clone();
+                    let datapath = datapath.clone();
                     let stats = stats.clone();
                     let event_tx = event_tx.clone();
 
@@ -232,6 +279,7 @@ impl TransportEngine {
                                 })
                                 .and_then(|certs| certs.first().map(crate::config::node_id_from_cert_der))
                                 .unwrap_or_else(NodeId::new);
+                            Self::publish_datapath_insert(&datapath, node_id, connection.clone(), remote);
                             let state = ConnectionState {
                                 connection,
                                 node_id,
@@ -278,9 +326,11 @@ impl TransportEngine {
     }
 
     /// Command processor loop
+    #[allow(clippy::too_many_arguments)]
     async fn command_processor(
         connections: Arc<RwLock<HashMap<NodeId, ConnectionState>>>,
         endpoint_by_addr: Arc<RwLock<HashMap<SocketAddr, NodeId>>>,
+        datapath: Arc<ArcSwap<HashMap<NodeId, Arc<PeerDatapath>>>>,
         stats: Arc<RwLock<TransportStats>>,
         event_tx: broadcast::Sender<TransportEvent>,
         endpoint: Endpoint,
@@ -297,6 +347,7 @@ impl TransportEngine {
                     let result = Self::connect_inner(
                         &connections,
                         &endpoint_by_addr,
+                        &datapath,
                         &stats,
                         &event_tx,
                         &endpoint,
@@ -307,7 +358,7 @@ impl TransportEngine {
                     let _ = response.send(result);
                 }
                 TransportCommand::Disconnect { node_id, response } => {
-                    Self::disconnect_inner(&connections, &endpoint_by_addr, node_id).await;
+                    Self::disconnect_inner(&connections, &endpoint_by_addr, &datapath, node_id).await;
                     let _ = response.send(());
                 }
                 TransportCommand::SendDatagram {
@@ -336,9 +387,11 @@ impl TransportEngine {
     }
 
     /// Connect to a peer
+    #[allow(clippy::too_many_arguments)]
     async fn connect_inner(
         connections: &Arc<RwLock<HashMap<NodeId, ConnectionState>>>,
         endpoint_by_addr: &Arc<RwLock<HashMap<SocketAddr, NodeId>>>,
+        datapath: &ArcSwap<HashMap<NodeId, Arc<PeerDatapath>>>,
         stats: &Arc<RwLock<TransportStats>>,
         event_tx: &broadcast::Sender<TransportEvent>,
         endpoint: &Endpoint,
@@ -360,6 +413,7 @@ impl TransportEngine {
             .await
             .map_err(|e| TransportError::ConnectionFailed(e.to_string()))?;
 
+        Self::publish_datapath_insert(datapath, node_id, connection.clone(), addr);
         let state = ConnectionState {
             connection,
             node_id,
@@ -416,8 +470,10 @@ impl TransportEngine {
     async fn disconnect_inner(
         connections: &Arc<RwLock<HashMap<NodeId, ConnectionState>>>,
         endpoint_by_addr: &Arc<RwLock<HashMap<SocketAddr, NodeId>>>,
+        datapath: &ArcSwap<HashMap<NodeId, Arc<PeerDatapath>>>,
         node_id: NodeId,
     ) {
+        Self::publish_datapath_remove(datapath, &node_id);
         let mut conns = connections.write().await;
         if let Some(state) = conns.remove(&node_id) {
             state.connection.close(0u32.into(), b"disconnect");
@@ -696,16 +752,39 @@ impl TransportHandle {
         let _ = rx.await;
     }
 
-    /// Send a datagram
+    /// Lock-free, zero-oneshot datagram send directly on the calling worker thread.
+    #[inline]
+    pub fn send_datagram_fast(&self, node_id: NodeId, raw_frame: Bytes) -> Result<()> {
+        let table = self.datapath.load();
+        let peer = table.get(&node_id).ok_or(TransportError::NotConnected)?;
+        let len = raw_frame.len() as u64;
+        peer.connection.send_datagram(raw_frame)?;
+        peer.counters.record_tx(len);
+        Ok(())
+    }
+
+    /// Snapshot active peer datapath telemetry without blocking the hot path.
+    pub fn active_peers_snapshot(&self) -> Vec<(NodeId, SocketAddr, u16, u64, u64)> {
+        use std::sync::atomic::Ordering;
+        let table = self.datapath.load();
+        table
+            .values()
+            .map(|p| {
+                (
+                    p.node_id,
+                    p.remote_endpoint,
+                    p.counters.confirmed_pmtu.load(Ordering::Relaxed),
+                    p.counters.bytes_received.load(Ordering::Relaxed),
+                    p.counters.bytes_sent.load(Ordering::Relaxed),
+                )
+            })
+            .collect()
+    }
+
+    /// Send a datagram (lock-free fast path)
     pub async fn send_datagram(&self, node_id: NodeId, packet: WirePacket) -> Result<()> {
-        let (tx, rx) = oneshot::channel();
-        self.command_tx.send(TransportCommand::SendDatagram {
-            node_id,
-            packet,
-            response: tx,
-        })?;
-        rx.await
-            .map_err(|_| TransportError::Internal("Command channel closed".into()))?
+        let bytes = Bytes::from(packet.to_bytes());
+        self.send_datagram_fast(node_id, bytes)
     }
 
     /// Open a bidirectional stream

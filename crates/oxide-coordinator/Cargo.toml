@@ -37,6 +37,7 @@ time = { workspace = true }
 uuid = { workspace = true, features = ["v4", "v7", "serde", "fast-rng"] }
 cfg-if = { workspace = true }
 parking_lot = { workspace = true }
+hex = { workspace = true }
 
 
 surrealdb = { workspace = true }

@@ -1,3 +1,4 @@
+pub mod arena;
 pub mod cdn_bridge;
 pub mod circuit_breaker;
 pub mod config;
@@ -8,6 +9,7 @@ pub mod nat;
 pub mod porthopper;
 pub mod routing;
 
+pub use arena::{PACKET_HEADROOM, PACKET_MAX_PAYLOAD, PacketArena, PacketSlot, PeerAtomicCounters};
 pub use cdn_bridge::{CdnEdgeConfig, CdnEdgeTunnelClient, CdnTunnelStats};
 pub use circuit_breaker::{CircuitBreakerConfig, CircuitStatus, TransportCircuitBreaker};
 pub use config::{CongestionControl, TransportConfig, make_client_config, make_server_config};
