@@ -63,20 +63,19 @@ pub fn App() -> Element {
             header { class: "app-header",
                 div { class: "brand-section",
                     div { class: "brand-badge",
-                        IconShield { size: 16, color: "#070709" }
+                        IconShield { size: 15, color: "#0a0a0c" }
                     }
-                    span { "OXIDE MESH NET" }
-                    Badge { variant: BadgeVariant::Cyan, "v0.1.0-pure-rust" }
+                    span { class: "brand-title", "OXIDE MESH" }
                 }
 
                 div { class: "header-telemetry",
                     button {
                         r#type: "button",
-                        class: "btn btn-ghost",
+                        class: "btn btn-ghost cmd-trigger-btn",
                         style: "padding: 5px 10px; font-size: 12px;",
                         aria_label: "Open command palette",
                         onclick: move |_| state.write().cmd_palette_open = true,
-                        span { "Search / Commands" }
+                        span { class: "cmd-trigger-label", "Search / Commands" }
                         span { class: "cmd-kbd", "Ctrl+K" }
                     }
 
@@ -90,17 +89,17 @@ pub fn App() -> Element {
                                 "width: 8px; height: 8px; border-radius: 50%; background: var(--accent-rose);"
                             }
                         }
-                        span { style: "font-size: 12px; font-weight: 600; color: var(--text-secondary);",
+                        span { class: "header-status-label", style: "font-size: 12px; font-weight: 600; color: var(--text-secondary);",
                             match app.ws_status {
-                                WsConnectionStatus::Connected => "DAEMON SYNCED",
+                                WsConnectionStatus::Connected => "SYNCED",
                                 WsConnectionStatus::Connecting => "CONNECTING",
-                                WsConnectionStatus::Reconnecting => "RECONNECTING",
+                                WsConnectionStatus::Reconnecting => "RETRYING",
                                 WsConnectionStatus::Disconnected => "OFFLINE",
                             }
                         }
                     }
 
-                    span { class: "mono-val", style: "font-size: 12px; color: var(--accent-cyan);",
+                    span { class: "mono-val header-ip", style: "font-size: 12px; color: var(--accent-cyan);",
                         "{app.telemetry.overlay_ipv4}"
                     }
                 }
@@ -177,9 +176,9 @@ pub fn App() -> Element {
                     }
                 }
 
-                div { style: "padding: 12px; background: var(--bg-elevation-1); border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); font-size: 11px; color: var(--text-muted);",
-                    div { "Pure-Rust Dioxus Client" }
-                    div { style: "font-family: var(--font-mono); color: var(--accent-cyan); margin-top: 2px;", "Actix Web IPC Direct" }
+                div { style: "padding: 10px 12px; border-top: 1px solid var(--border-subtle); font-size: 11px; color: var(--text-muted); display: flex; justify-content: space-between; align-items: center;",
+                    span { "v0.1.0" }
+                    span { class: "mono-val", style: "color: var(--text-secondary);", "postcard-ws" }
                 }
             }
 

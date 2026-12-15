@@ -67,7 +67,7 @@ fn test_headless_app_dom_render() {
     dom.rebuild_in_place();
 
     let rendered = dioxus_ssr::render(&dom);
-    assert!(rendered.contains("OXIDE MESH NET"));
+    assert!(rendered.contains("OXIDE MESH"));
     assert!(rendered.contains("CONNECTING"));
     assert!(rendered.contains("conn-banner"));
     assert!(rendered.contains("skeleton"));

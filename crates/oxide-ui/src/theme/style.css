@@ -1,32 +1,33 @@
-/* oxide-ui Perceptual oklch() & Hardware-Accelerated Design Token Engine */
+/* oxide-ui Late-2026 Precision Industrial Design System (oklch) */
 :root {
-  --bg-canvas: oklch(0.115 0.012 265);
-  --bg-surface: oklch(0.145 0.014 265);
-  --bg-elevation-1: color-mix(in oklch, var(--bg-surface) 92%, white 8%);
-  --bg-elevation-2: color-mix(in oklch, var(--bg-surface) 84%, white 16%);
-  --bg-elevation-3: color-mix(in oklch, var(--bg-surface) 76%, white 24%);
-  --bg-glass: color-mix(in oklch, var(--bg-surface) 78%, transparent);
-  --bg-glass-elevated: color-mix(in oklch, var(--bg-elevation-2) 86%, transparent);
+  --bg-canvas: oklch(0.112 0.004 260);
+  --bg-surface: oklch(0.142 0.005 260);
+  --bg-elevation-1: oklch(0.172 0.006 260);
+  --bg-elevation-2: oklch(0.205 0.007 260);
+  --bg-elevation-3: oklch(0.245 0.008 260);
+  --bg-glass: color-mix(in oklch, var(--bg-surface) 82%, transparent);
+  --bg-glass-elevated: color-mix(in oklch, var(--bg-elevation-2) 90%, transparent);
 
-  --text-primary: oklch(0.965 0.005 265);
-  --text-secondary: oklch(0.755 0.015 265);
-  --text-muted: oklch(0.675 0.018 265);
-  --text-inverse: oklch(0.115 0.012 265);
+  --text-primary: oklch(0.965 0.003 260);
+  --text-secondary: oklch(0.750 0.008 260);
+  --text-muted: oklch(0.675 0.008 260);
+  --text-inverse: oklch(0.112 0.004 260);
 
-  --accent-cyan: oklch(0.84 0.145 205);
-  --accent-cyan-glow: color-mix(in oklch, var(--accent-cyan) 20%, transparent);
-  --accent-emerald: oklch(0.76 0.165 158);
-  --accent-emerald-glow: color-mix(in oklch, var(--accent-emerald) 20%, transparent);
-  --accent-amber: oklch(0.80 0.160 75);
-  --accent-amber-glow: color-mix(in oklch, var(--accent-amber) 20%, transparent);
-  --accent-rose: oklch(0.68 0.195 18);
-  --accent-rose-glow: color-mix(in oklch, var(--accent-rose) 20%, transparent);
-  --accent-violet: oklch(0.70 0.175 292);
-  --accent-violet-glow: color-mix(in oklch, var(--accent-violet) 20%, transparent);
+  /* Surgical Telemetry Accents (Zero Neon Rainbow Slop) */
+  --accent-cyan: oklch(0.92 0.015 220);
+  --accent-cyan-glow: color-mix(in oklch, var(--accent-cyan) 12%, transparent);
+  --accent-emerald: oklch(0.77 0.155 160);
+  --accent-emerald-glow: color-mix(in oklch, var(--accent-emerald) 16%, transparent);
+  --accent-amber: oklch(0.80 0.150 75);
+  --accent-amber-glow: color-mix(in oklch, var(--accent-amber) 16%, transparent);
+  --accent-rose: oklch(0.68 0.185 20);
+  --accent-rose-glow: color-mix(in oklch, var(--accent-rose) 16%, transparent);
+  --accent-violet: oklch(0.74 0.120 285);
+  --accent-violet-glow: color-mix(in oklch, var(--accent-violet) 16%, transparent);
 
-  --border-subtle: color-mix(in oklch, var(--text-primary) 8%, transparent);
-  --border-strong: color-mix(in oklch, var(--text-primary) 15%, transparent);
-  --border-focus: color-mix(in oklch, var(--accent-cyan) 55%, transparent);
+  --border-subtle: color-mix(in oklch, var(--text-primary) 7%, transparent);
+  --border-strong: color-mix(in oklch, var(--text-primary) 14%, transparent);
+  --border-focus: color-mix(in oklch, var(--text-primary) 45%, transparent);
 
   --space-1: 4px;
   --space-2: 8px;
@@ -37,21 +38,21 @@
   --space-8: 32px;
 
   --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
   --radius-full: 9999px;
 
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.5);
-  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.6), inset 0 1px 0 0 rgba(255, 255, 255, 0.08);
-  --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.75), inset 0 1px 0 0 rgba(255, 255, 255, 0.12);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.45);
+  --shadow-md: 0 1px 3px rgba(0, 0, 0, 0.5), inset 0 1px 0 0 rgba(255, 255, 255, 0.04);
+  --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.72), inset 0 1px 0 0 rgba(255, 255, 255, 0.07);
 
   --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-snappy: cubic-bezier(0.16, 1, 0.3, 1);
-  --transition-fast: 150ms var(--ease-snappy);
-  --transition-normal: 240ms var(--ease-spring);
+  --transition-fast: 140ms var(--ease-snappy);
+  --transition-normal: 220ms var(--ease-spring);
 
-  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Inter, sans-serif;
-  --font-mono: ui-monospace, "SF Mono", "Cascadia Code", "Fira Code", monospace;
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", "Fira Code", monospace;
 }
 
 *, *::before, *::after {
@@ -122,10 +123,10 @@ html, body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   border-radius: var(--radius-sm);
-  background: linear-gradient(135deg, var(--accent-cyan), var(--accent-violet));
+  background: var(--text-primary);
   color: var(--text-inverse);
 }
 
@@ -150,6 +151,62 @@ html, body {
   .app-sidebar {
     display: none;
   }
+  .app-header {
+    padding: 0 12px;
+    gap: 8px;
+  }
+  .brand-section {
+    gap: 8px;
+    font-size: 13px;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  .brand-version-badge,
+  .cmd-trigger-label {
+    display: none;
+  }
+  .header-telemetry {
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .header-status-label {
+    font-size: 11px !important;
+  }
+  .header-ip {
+    font-size: 11px !important;
+    white-space: nowrap;
+  }
+  .app-content {
+    padding: 14px 12px 24px 12px;
+    gap: 14px;
+  }
+  .card {
+    padding: 14px;
+  }
+  .peer-card {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+  }
+  .drawer {
+    width: 100vw;
+    max-width: 100vw;
+    padding: 16px;
+  }
+  .conn-banner {
+    flex-wrap: wrap;
+  }
+  .data-table {
+    display: block;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+}
+
+.table-scroll {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .nav-group {
@@ -976,11 +1033,73 @@ input:checked + .slider-round:before {
   background: color-mix(in oklch, var(--accent-cyan) 6%, var(--bg-elevation-1));
 }
 
-/* Topology SVG Canvas */
+/* Bento & Status Strip Primitives */
+.bento-split {
+  display: grid;
+  grid-template-columns: 1.55fr 1fr;
+  gap: 16px;
+}
+
+@media (max-width: 1024px) {
+  .bento-split {
+    grid-template-columns: 1fr;
+  }
+}
+
+.status-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 14px 18px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.roster-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.roster-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+  cursor: pointer;
+  transition: background-color var(--transition-fast);
+}
+
+.roster-row:last-child {
+  border-bottom: none;
+}
+
+.roster-row:hover {
+  background: var(--bg-elevation-1);
+}
+
+@media (max-width: 640px) {
+  .roster-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
+/* Topology SVG Canvas (Precision Dot-Matrix) */
 .topology-canvas {
   width: 100%;
-  height: 240px;
-  background: radial-gradient(circle at center, var(--bg-elevation-1) 0%, var(--bg-canvas) 100%);
+  height: 256px;
+  background-color: var(--bg-canvas);
+  background-image: radial-gradient(color-mix(in oklch, var(--text-primary) 7%, transparent) 1px, transparent 1px);
+  background-size: 18px 18px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   overflow: hidden;

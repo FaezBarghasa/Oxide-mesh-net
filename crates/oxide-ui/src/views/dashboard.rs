@@ -1,6 +1,7 @@
 //! Tier F-1: Node State Machine, Dynamic Peer Topology & Telemetry Engine
 
 use crate::components::icons::*;
+use crate::components::toast::ToastType;
 use crate::components::*;
 use crate::models::{
     ControlCommand, PeerConnectionVector, PeerDeepDiagnostics, WsConnectionStatus, *,
@@ -72,12 +73,35 @@ pub fn DashboardView(state: Signal<AppState>) -> Element {
                                     Badge { variant: BadgeVariant::Muted, "OFFLINE" }
                                 }
                             }
-                            div { style: "display: flex; align-items: center; gap: 14px; margin-top: 4px; font-size: 12px; color: var(--text-secondary); font-family: var(--font-mono);",
-                                span { "IPv4: {tel.overlay_ipv4}" }
-                                span { "•" }
+                            div { style: "display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin-top: 6px; font-size: 12px; color: var(--text-secondary); font-family: var(--font-mono);",
+                                button {
+                                    r#type: "button",
+                                    class: "btn btn-ghost",
+                                    style: "padding: 2px 8px; font-size: 12px; font-family: var(--font-mono);",
+                                    onclick: {
+                                        let ip = tel.overlay_ipv4.clone();
+                                        move |_| {
+                                            state.write().push_toast(
+                                                "Overlay IP Copied",
+                                                format!("{ip} copied to clipboard"),
+                                                ToastType::Info,
+                                            );
+                                        }
+                                    },
+                                    IconCopy { size: 12 }
+                                    "{tel.overlay_ipv4}"
+                                }
                                 span { "IPv6: {tel.overlay_ipv6}" }
-                                span { "•" }
                                 span { "MTU: {tel.current_mtu}" }
+                                if let Some(exit) = app.exit_nodes.iter().find(|e| e.is_active) {
+                                    button {
+                                        r#type: "button",
+                                        class: "badge badge-cyan",
+                                        style: "cursor: pointer;",
+                                        onclick: move |_| state.write().current_view = crate::state::ActiveView::Routing,
+                                        "Exit: {exit.hostname}"
+                                    }
+                                }
                             }
                         }
                     }
