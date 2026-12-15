@@ -5,14 +5,19 @@
 
 use arc_swap::ArcSwap;
 use oxide_acl::rules::{AclAction, AclEngine, AclRule, PacketMeta, Protocol};
-use oxide_core::OverlayIp;
+use oxide_core::{NodeId, OverlayIp, OverlayPrefix};
 use oxide_dns::watchdog::{DnsWatchdog, DnsWatchdogConfig};
+use oxide_transport::arena::PacketArena;
 use oxide_transport::circuit_breaker::{CircuitBreakerConfig, TransportCircuitBreaker};
+use oxide_transport::config::TransportConfig;
 use oxide_transport::dplpmtud::{DplpmtudConfig, DplpmtudEngine};
+use oxide_transport::engine::{TransportEngine, TransportHandle};
+use oxide_transport::nat::MagicsockEngine;
 use oxide_transport::porthopper::{PortHopper, PortHopperConfig};
 use oxide_transport::routing::{L1DirectMappedCache, RadixRoutingTable, RcuRouter, RouteTarget};
 use oxide_tun::mss::clamp_tcp_mss;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::Instant;
 use tracing::{info, warn};
 
@@ -27,27 +32,55 @@ pub struct DaemonEngine {
     config: DaemonConfig,
     rcu_router: Arc<RcuRouter>,
     acl_engine: Arc<ArcSwap<AclEngine>>,
+    confirmed_pmtu: Arc<AtomicU16>,
     dplpmtud: Arc<tokio::sync::Mutex<DplpmtudEngine>>,
     circuit_breaker: Arc<tokio::sync::Mutex<TransportCircuitBreaker>>,
     port_hopper: Arc<PortHopper>,
+    magicsock: Arc<MagicsockEngine>,
     dns_watchdog: Option<Arc<tokio::sync::Mutex<DnsWatchdog>>>,
     vhost_router: Arc<crate::services::VirtualHostRouter>,
-    transport_handle: Arc<tokio::sync::RwLock<Option<oxide_transport::engine::TransportHandle>>>,
+    funnel_service: Arc<tokio::sync::Mutex<crate::services::FunnelService>>,
+    packet_arena: Arc<PacketArena>,
+    transport_handle: Arc<ArcSwap<Option<TransportHandle>>>,
     start_time: Instant,
 }
 
 impl DaemonEngine {
     pub fn new(config: DaemonConfig) -> Self {
-        let rcu_router = Arc::new(RcuRouter::new());
+        let mut initial_table = RadixRoutingTable::new();
+        for sr in &config.static_routes {
+            if let (Ok(prefix), Ok(node_id)) = (
+                sr.prefix.parse::<OverlayPrefix>(),
+                sr.target_node.parse::<NodeId>(),
+            ) {
+                let mut target = RouteTarget::new(node_id);
+                if let Some(pmtu) = sr.pmtu {
+                    target = target.with_pmtu(pmtu);
+                }
+                initial_table.insert(prefix, target);
+            } else {
+                warn!("Ignoring invalid static route entry: {:?}", sr);
+            }
+        }
+        let rcu_router = Arc::new(RcuRouter::from_table(initial_table));
         let initial_acl = AclEngine::new(Vec::new(), AclAction::Allow).unwrap_or_default();
         let acl_engine = Arc::new(ArcSwap::from_pointee(initial_acl));
-        let dplpmtud = Arc::new(tokio::sync::Mutex::new(DplpmtudEngine::new(
-            DplpmtudConfig::default(),
-        )));
+        let dplpmtud_engine = DplpmtudEngine::new(DplpmtudConfig::default());
+        let confirmed_pmtu = Arc::new(AtomicU16::new(dplpmtud_engine.confirmed_pmtu()));
+        let dplpmtud = Arc::new(tokio::sync::Mutex::new(dplpmtud_engine));
         let circuit_breaker = Arc::new(tokio::sync::Mutex::new(TransportCircuitBreaker::new(
             CircuitBreakerConfig::default(),
         )));
-        let port_hopper = Arc::new(PortHopper::new(PortHopperConfig::default()));
+        let port_hopper = Arc::new(PortHopper::new(PortHopperConfig {
+            min_port: config.transport.port_hopping.port_range_start,
+            max_port: config.transport.port_hopping.port_range_end,
+            hop_interval_secs: config.transport.port_hopping.hop_interval_seconds.max(1),
+            ..PortHopperConfig::default()
+        }));
+        let magicsock = Arc::new(MagicsockEngine::new(vec![
+            "stun.l.google.com:19302".into(),
+            "stun.cloudflare.com:3478".into(),
+        ]));
 
         let dns_watchdog = if config.enable_dns {
             Some(Arc::new(tokio::sync::Mutex::new(DnsWatchdog::new(
@@ -58,38 +91,55 @@ impl DaemonEngine {
         };
 
         let vhost_router = Arc::new(crate::services::VirtualHostRouter::new(
-            "0.0.0.0:80"
-                .parse()
-                .unwrap_or_else(|_| "127.0.0.1:8080".parse().unwrap()),
+            config.vhost_bind_addr,
         ));
+        let funnel_service = Arc::new(tokio::sync::Mutex::new(
+            crate::services::FunnelService::new(),
+        ));
+        let packet_arena = PacketArena::new(64);
 
         Self {
             config,
             rcu_router,
             acl_engine,
+            confirmed_pmtu,
             dplpmtud,
             circuit_breaker,
             port_hopper,
+            magicsock,
             dns_watchdog,
             vhost_router,
-            transport_handle: Arc::new(tokio::sync::RwLock::new(None)),
+            funnel_service,
+            packet_arena,
+            transport_handle: Arc::new(ArcSwap::from_pointee(None)),
             start_time: Instant::now(),
         }
     }
 
-    /// Set active QUIC transport handle
-    pub async fn set_transport_handle(&self, handle: oxide_transport::engine::TransportHandle) {
-        let mut guard = self.transport_handle.write().await;
-        *guard = Some(handle);
+    /// Set active QUIC transport handle atomically (lock-free)
+    pub async fn set_transport_handle(&self, handle: TransportHandle) {
+        self.transport_handle.store(Arc::new(Some(handle)));
+    }
+
+    /// Get cloned transport handle lock-free
+    #[inline]
+    pub fn transport_handle_fast(&self) -> Option<TransportHandle> {
+        self.transport_handle.load().as_ref().clone()
     }
 
     /// Get cloned transport handle if configured
-    pub async fn transport_handle(&self) -> Option<oxide_transport::engine::TransportHandle> {
-        self.transport_handle.read().await.clone()
+    pub async fn transport_handle(&self) -> Option<TransportHandle> {
+        self.transport_handle_fast()
     }
 
-    /// Process an inbound/outbound IP packet through data plane pipeline
-    pub async fn process_tun_packet(
+    /// Build `mqtt-tokio` client options for coordinator signaling
+    pub fn build_signaling_options(&self, broker_host: &str, port: u16) -> mqtt_tokio::ClientOptions {
+        mqtt_tokio::ClientOptions::new(self.config.node_id.to_string(), broker_host, port)
+    }
+
+    /// Lock-free, zero-allocation hot-path packet processor (0 mutexes, 0 heap allocs)
+    #[inline]
+    pub fn process_tun_packet_fast(
         &self,
         packet: &mut [u8],
         l1_cache: &mut L1DirectMappedCache,
@@ -98,10 +148,10 @@ impl DaemonEngine {
             return None;
         }
 
-        // 1. Dynamic TCP MSS Clamping
+        // 1. Dynamic TCP MSS Clamping using lock-free AtomicU16 PMTU
         if self.config.enable_mss_clamp {
-            let active_pmtu = self.dplpmtud.lock().await.confirmed_pmtu();
-            let max_mss = active_pmtu.saturating_sub(80); // subtract outer + inner overhead
+            let active_pmtu = self.confirmed_pmtu.load(Ordering::Relaxed);
+            let max_mss = active_pmtu.saturating_sub(80);
             let _ = clamp_tcp_mss(packet, max_mss);
         }
 
@@ -185,6 +235,16 @@ impl DaemonEngine {
         self.rcu_router.lookup(dst_ip, l1_cache)
     }
 
+    /// Async wrapper preserved for callers expecting async signature
+    #[inline]
+    pub async fn process_tun_packet(
+        &self,
+        packet: &mut [u8],
+        l1_cache: &mut L1DirectMappedCache,
+    ) -> Option<RouteTarget> {
+        self.process_tun_packet_fast(packet, l1_cache)
+    }
+
     /// Start the daemon and background watchdogs
     pub async fn start(engine: Arc<Self>) -> Result<(), Box<dyn std::error::Error>> {
         info!(
@@ -203,6 +263,26 @@ impl DaemonEngine {
                     warn!("IPC server loop ended: {}", e);
                 }
             });
+        }
+
+        // Initialize and start QUIC TransportEngine if not already attached
+        if engine.transport_handle_fast().is_none() {
+            let mut t_cfg = TransportConfig::default();
+            if let Ok(bind_v4) = format!("0.0.0.0:{}", engine.config.listen_port).parse() {
+                t_cfg.bind_addrs = vec![bind_v4];
+            }
+            if let Ok((mut t_engine, t_handle)) = TransportEngine::new(t_cfg) {
+                match t_engine.start().await {
+                    Ok(()) => {
+                        engine.set_transport_handle(t_handle).await;
+                        tokio::spawn(async move {
+                            let _keep = t_engine;
+                            futures_util::future::pending::<()>().await;
+                        });
+                    }
+                    Err(e) => warn!("TransportEngine start warning: {}", e),
+                }
+            }
         }
 
         // Initialize TUN interface
@@ -235,21 +315,32 @@ impl DaemonEngine {
                     let eng = engine.clone();
                     let q_id = queue.queue_id();
                     tokio::spawn(async move {
-                        let mut buf = vec![0u8; 65535];
+                        let mut fallback_buf = vec![0u8; 65535];
                         let mut l1 = L1DirectMappedCache::new();
                         let mut seq: u32 = (q_id as u32).wrapping_mul(1_000_000);
                         loop {
                             use tokio::io::AsyncReadExt;
-                            match queue.read(&mut buf).await {
+                            let mut slot = eng.packet_arena.acquire();
+                            let read_buf: &mut [u8] = match slot.as_mut() {
+                                Some(s) => s.payload_buf_mut(),
+                                None => &mut fallback_buf,
+                            };
+                            match queue.read(read_buf).await {
                                 Ok(0) => break,
                                 Ok(n) => {
+                                    let pkt_slice = match slot.as_mut() {
+                                        Some(s) => {
+                                            s.commit_write(n);
+                                            s.as_mut_slice()
+                                        }
+                                        None => &mut fallback_buf[..n],
+                                    };
                                     if let Some(route) =
-                                        eng.process_tun_packet(&mut buf[..n], &mut l1).await
+                                        eng.process_tun_packet_fast(pkt_slice, &mut l1)
                                     {
-                                        tracing::trace!("Packet routed to node: {}", route.node_id);
-                                        if let Some(handle) = eng.transport_handle().await {
+                                        if let Some(handle) = eng.transport_handle_fast() {
                                             seq = seq.wrapping_add(1);
-                                            let pkt_type = if (buf[0] >> 4) == 6 {
+                                            let pkt_type = if (pkt_slice[0] >> 4) == 6 {
                                                 oxide_core::PacketType::Ipv6
                                             } else {
                                                 oxide_core::PacketType::Ipv4
@@ -257,11 +348,12 @@ impl DaemonEngine {
                                             if let Ok(wire_pkt) = oxide_protocol::WirePacket::new(
                                                 pkt_type,
                                                 seq,
-                                                bytes::Bytes::copy_from_slice(&buf[..n]),
+                                                bytes::Bytes::copy_from_slice(pkt_slice),
                                             ) {
-                                                let _ = handle
-                                                    .send_datagram(route.node_id, wire_pkt)
-                                                    .await;
+                                                let _ = handle.send_datagram_fast(
+                                                    route.node_id,
+                                                    bytes::Bytes::from(wire_pkt.to_bytes()),
+                                                );
                                             }
                                         }
                                     }
@@ -360,8 +452,12 @@ impl IpcHandler for DaemonEngine {
     async fn handle_request(&self, req: IpcRequest) -> IpcResponse {
         match req {
             IpcRequest::Status => {
-                let pmtu = self.dplpmtud.lock().await.confirmed_pmtu();
+                let pmtu = self.confirmed_pmtu.load(Ordering::Relaxed);
                 let cb_state = format!("{:?}", self.circuit_breaker.lock().await.status());
+                let active_peers = self
+                    .transport_handle_fast()
+                    .map(|h| h.active_peers_snapshot().len())
+                    .unwrap_or(0);
                 let now_secs = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
@@ -373,7 +469,7 @@ impl IpcHandler for DaemonEngine {
                     node_id: self.config.node_id.to_string(),
                     tun_name: self.config.tun_name.clone(),
                     mtu: self.config.mtu,
-                    active_peers: 0,
+                    active_peers,
                     confirmed_pmtu: pmtu,
                     circuit_breaker_state: cb_state,
                     port_hopping_epoch: epoch,
@@ -413,7 +509,24 @@ impl IpcHandler for DaemonEngine {
                 IpcResponse::Routes(routes)
             }
             IpcRequest::Peers => {
-                let peers: Vec<PeerStatusDto> = Vec::new();
+                let peers: Vec<PeerStatusDto> = self
+                    .transport_handle_fast()
+                    .map(|h| {
+                        h.active_peers_snapshot()
+                            .into_iter()
+                            .map(|(node_id, ep, pmtu, rx_bytes, tx_bytes)| PeerStatusDto {
+                                node_id: node_id.to_string(),
+                                overlay_ip: self.config.overlay_ipv4.to_string(),
+                                endpoint: Some(ep.to_string()),
+                                pmtu,
+                                rtt_ms: None,
+                                rx_bytes,
+                                tx_bytes,
+                                last_seen_secs: 0,
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 IpcResponse::Peers(peers)
             }
             IpcRequest::AclReload { rules_json } => {
@@ -445,14 +558,20 @@ impl IpcHandler for DaemonEngine {
             }
             IpcRequest::Ping => IpcResponse::Pong,
             IpcRequest::Netcheck => {
+                let nat_type = format!("{:?}", self.magicsock.detected_nat_type());
+                let stun_reflexive_addr = self
+                    .magicsock
+                    .local_candidates()
+                    .first()
+                    .map(|a| a.to_string());
                 let dto = crate::ipc::protocol::NetcheckDto {
-                    udp_working: true,
-                    stun_reflexive_addr: Some(format!("127.0.0.1:{}", self.config.listen_port)),
-                    nat_type: "Restricted Cone (Direct P2P Candidate OK)".to_string(),
+                    udp_working: self.transport_handle_fast().is_some(),
+                    stun_reflexive_addr,
+                    nat_type,
                     upnp_active: false,
                     ipv6_available: true,
-                    optimal_latency_ms: Some(1.2),
-                    relay_count: 1,
+                    optimal_latency_ms: None,
+                    relay_count: usize::from(self.config.transport.tcp_fallback.enabled),
                 };
                 IpcResponse::Netcheck(dto)
             }
@@ -472,11 +591,63 @@ impl IpcHandler for DaemonEngine {
                 }
             }
             IpcRequest::ListVhostRoutes => {
-                let dto = vec![crate::ipc::protocol::VhostRouteDto {
-                    hostname: "*.mesh.oxide".to_string(),
-                    target_port: 80,
-                }];
-                IpcResponse::VhostRoutes(dto)
+                let routes = self
+                    .vhost_router
+                    .list_routes()
+                    .await
+                    .into_iter()
+                    .map(|(hostname, addr)| crate::ipc::protocol::VhostRouteDto {
+                        hostname,
+                        target_port: addr.port(),
+                    })
+                    .collect();
+                IpcResponse::VhostRoutes(routes)
+            }
+            IpcRequest::Serve { port, alias } => {
+                let domain = alias.unwrap_or_else(|| {
+                    let s = self.config.node_id.to_string();
+                    format!("node-{}.mesh.oxide", &s[..8.min(s.len())])
+                });
+                let target_addr: std::net::SocketAddr = format!("127.0.0.1:{}", port)
+                    .parse()
+                    .unwrap_or_else(|_| std::net::SocketAddr::from(([127, 0, 0, 1], port)));
+                self.vhost_router.set_route(&domain, target_addr).await;
+                self.funnel_service.lock().await.register_service(
+                    crate::services::ServeRule {
+                        service_name: domain.clone(),
+                        local_target: target_addr,
+                        protocol: crate::services::ServiceProtocol::Http,
+                        mesh_alias: domain.clone(),
+                        allow_funnel: false,
+                        public_hostname: None,
+                    },
+                );
+                IpcResponse::Success {
+                    message: format!("Registered Oxide-Serve: http://{} -> {}", domain, target_addr),
+                }
+            }
+            IpcRequest::Funnel { port, hostname } => {
+                let host = hostname.unwrap_or_else(|| {
+                    let s = self.config.node_id.to_string();
+                    format!("{}.funnel.oxide.net", &s[..8.min(s.len())])
+                });
+                let target_addr: std::net::SocketAddr = format!("127.0.0.1:{}", port)
+                    .parse()
+                    .unwrap_or_else(|_| std::net::SocketAddr::from(([127, 0, 0, 1], port)));
+                self.vhost_router.set_route(&host, target_addr).await;
+                self.funnel_service.lock().await.register_service(
+                    crate::services::ServeRule {
+                        service_name: host.clone(),
+                        local_target: target_addr,
+                        protocol: crate::services::ServiceProtocol::Https,
+                        mesh_alias: host.clone(),
+                        allow_funnel: true,
+                        public_hostname: Some(host.clone()),
+                    },
+                );
+                IpcResponse::Success {
+                    message: format!("Registered Oxide-Funnel: https://{} -> {}", host, target_addr),
+                }
             }
         }
     }

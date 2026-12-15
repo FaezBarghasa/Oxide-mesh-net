@@ -15,6 +15,7 @@ oxide-protocol = { path = "../oxide-protocol" }
 oxide-daemon = { path = "../oxide-daemon" }
 oxide-acl = { path = "../oxide-acl" }
 oxide-transport = { path = "../oxide-transport" }
+oxide-tun = { path = "../oxide-tun" }
 tokio = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }

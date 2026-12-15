@@ -28,6 +28,7 @@ blake3 = { workspace = true }
 
 [features]
 default = ["desktop"]
+demo-mock = []
 web = ["dioxus/web"]
 desktop = ["dioxus/desktop", "tokio"]
 mobile = ["desktop"]

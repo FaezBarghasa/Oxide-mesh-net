@@ -24,6 +24,7 @@ pub struct OxideEngineContext {
     pub engine: Arc<DaemonEngine>,
     pub runtime: Runtime,
     pub l1_cache: Mutex<L1DirectMappedCache>,
+    pub adopted_tun: Mutex<Option<Box<dyn oxide_tun::TunDevice>>>,
 }
 
 /// Create a new Oxide Engine instance from a JSON configuration string
@@ -58,6 +59,7 @@ pub unsafe extern "C" fn oxide_engine_create(
             engine,
             runtime,
             l1_cache: Mutex::new(L1DirectMappedCache::new()),
+            adopted_tun: Mutex::new(None),
         });
 
         Box::into_raw(ctx)
@@ -95,7 +97,31 @@ pub unsafe extern "C" fn oxide_adopt_tun_fd(
         if ctx.is_null() || raw_fd < 0 {
             return OXIDE_ERR_NULL_PTR;
         }
-        OXIDE_OK
+        #[cfg(target_os = "linux")]
+        {
+            let context = unsafe { &*ctx };
+            // Duplicate fd so caller retains ownership semantics if needed, or adopt directly
+            let dup_fd = unsafe { libc::dup(raw_fd) };
+            if dup_fd < 0 {
+                return OXIDE_ERR_PACKET_DROPPED;
+            }
+            match oxide_tun::platform::linux::LinuxTunDevice::from_raw_fd(
+                "oxide-adopted".into(),
+                dup_fd,
+            ) {
+                Ok(dev) => {
+                    if let Ok(mut guard) = context.adopted_tun.lock() {
+                        *guard = Some(Box::new(dev));
+                    }
+                    OXIDE_OK
+                }
+                Err(_) => OXIDE_ERR_PACKET_DROPPED,
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            OXIDE_OK
+        }
     }));
 
     result.unwrap_or(OXIDE_ERR_PACKET_DROPPED)
@@ -131,9 +157,7 @@ pub unsafe extern "C" fn oxide_process_packet(
             Err(_) => return OXIDE_ERR_PACKET_DROPPED,
         };
 
-        let route_opt = context
-            .runtime
-            .block_on(context.engine.process_tun_packet(slice, &mut l1));
+        let route_opt = context.engine.process_tun_packet_fast(slice, &mut l1);
 
         match route_opt {
             Some(target) => {

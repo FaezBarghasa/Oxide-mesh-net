@@ -109,9 +109,19 @@ impl DnsWatchdog {
 
         match self.platform {
             OsDnsPlatform::LinuxResolved => {
+                let dns_ip = self.config.magic_dns_ip.ip().to_string();
+                let domain_arg = format!("~{}", self.config.domain_suffix);
+                let _ = tokio::process::Command::new("resolvectl")
+                    .args(["dns", "oxide0", &dns_ip])
+                    .output()
+                    .await;
+                let _ = tokio::process::Command::new("resolvectl")
+                    .args(["domain", "oxide0", &domain_arg])
+                    .output()
+                    .await;
                 info!(
-                    "Enforcing systemd-resolved Link domain ~{} to {}",
-                    self.config.domain_suffix, self.config.magic_dns_ip
+                    "Enforced systemd-resolved Link domain {} -> {}",
+                    domain_arg, self.config.magic_dns_ip
                 );
             }
             OsDnsPlatform::MacOsScutil => {
