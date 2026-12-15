@@ -10,8 +10,8 @@ use crate::{
 use actix_web::dev::ServerHandle;
 use actix_web::{App, HttpServer, middleware, web};
 use actix_web_prometheus::PrometheusMetricsBuilder;
+use mqtt_broker::{Broker, BrokerServer};
 use oxide_core::MeshName;
-use rumqttd::Broker;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tracing::{error, info};
@@ -57,17 +57,21 @@ impl Coordinator {
         Ok(())
     }
 
-    /// Start MQTT broker
+    /// Start MQTT broker (`mqtt-broker` with JWT/topic ACL enforcement)
     async fn start_mqtt_broker(&mut self) -> Result<()> {
-        let config = rumqttd::Config::default();
-        let mut broker = Broker::new(config);
+        let broker = Arc::new(Broker::with_auth(None, self.auth_service.clone()));
+        let server = BrokerServer::new(broker);
 
-        // Spawn broker task
-        tokio::spawn(async move {
-            if let Err(e) = broker.start() {
-                error!("MQTT broker error: {:?}", e);
+        for listener in &self.config.mqtt_listeners {
+            let bind_addr = listener.bind;
+            if let Err(e) = server.listen_tcp(bind_addr).await {
+                error!("MQTT broker TCP bind failed on {}: {:?}", bind_addr, e);
+                return Err(CoordinatorError::Internal(format!(
+                    "MQTT bind failed on {}: {}",
+                    bind_addr, e
+                )));
             }
-        });
+        }
 
         info!(
             "MQTT broker started on {} listeners",

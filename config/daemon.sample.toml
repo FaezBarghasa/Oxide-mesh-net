@@ -1,8 +1,8 @@
 # oxide-mesh-net: Production Node Configuration Profile
 # Location: /etc/oxide/daemon.toml or ./daemon.toml
 
-# Unique 32-byte cryptographic node identifier (auto-generated or static)
-node_id = "0000000000000000000000000000000000000000000000000000000000000001"
+# Unique 16-byte UUIDv7 node identifier (auto-generated or static)
+node_id = "0193f1a0-0000-7000-8000-000000000001"
 
 # Mesh cluster or organization identifier
 mesh_name = "production-mesh"

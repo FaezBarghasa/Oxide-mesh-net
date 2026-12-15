@@ -8,7 +8,6 @@ categories = ["network-programming", "os", "system-tools"]
 description = "Multi-queue virtual network interface for oxide-mesh-net"
 
 [dependencies]
-oxide-core = { path = "../oxide-core" }
 tokio = { workspace = true }
 bytes = { workspace = true }
 socket2 = { workspace = true }
@@ -23,7 +22,6 @@ zerocopy = { workspace = true, features = ["derive"] }
 bytemuck = { workspace = true, features = ["derive"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nix = { version = "0.31.3", features = ["net", "fs", "process"] }
 libc = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]

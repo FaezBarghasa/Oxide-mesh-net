@@ -32,10 +32,8 @@ async-trait = "0.1.77"
 # Serialization
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-toml = "0.8"
-rkyv = "0.8.18"
+toml = "1.2.3+spec-1.1.0"
 postcard = "1.0"
-rmp-serde = "1.1"
 
 # Cryptography
 rustls = { version = "0.23", features = [
@@ -55,19 +53,16 @@ ed25519-dalek = { version = "3.0.0", features = [
     "zeroize",
     "rand_core",
 ] }
-p256 = { version = "0.14.0", features = ["ecdsa", "pkcs8", "pem"] }
-p384 = { version = "0.14.0", features = ["ecdsa", "pkcs8", "pem"] }
+ml-kem = "0.3"
 blake3 = "1.5"
 chacha20poly1305 = "0.11.0"
-aes-gcm = "0.11.1"
 zeroize = { version = "1.8", features = ["zeroize_derive"] }
 rand = { version = "0.10.3", features = ["std"] }
 rand_core = { version = "0.10.1" }
-rand_chacha = "0.10.0"
 hmac = "0.13.0"
 sha2 = "0.11.0"
 hkdf = "0.13.0"
-subtle = "2.5"
+subtle = { version = "2.5" }
 
 # QUIC transport
 quinn = { version = "0.11", features = ["rustls"] }
@@ -75,9 +70,12 @@ quinn-proto = { version = "0.11", features = ["rustls"] }
 quinn-udp = "0.6.2"
 
 # MQTT & Databases
-rumqttc = "0.25.1"
-rumqttd = "0.20.0"
-surrealdb = { version = "3.3.0", default-features = false, features = [
+mqtt-broker = { path = "../mqtt-async-embedded/crates/mqtt-broker", version = "1.7.0" }
+mqtt-tokio = { path = "../mqtt-async-embedded/crates/mqtt-tokio", version = "1.6.0" }
+mqtt-packet = { path = "../mqtt-async-embedded/crates/mqtt-packet", version = "1.6.0", features = ["std"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12", "logging"] }
+tokio-tungstenite = "0.30"
+surrealdb = { version = "4.1.0", default-features = false, features = [
     "kv-mem",
     "kv-surrealkv",
     "protocol-ws",

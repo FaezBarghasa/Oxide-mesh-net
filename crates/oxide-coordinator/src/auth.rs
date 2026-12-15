@@ -105,17 +105,6 @@ impl AuthService {
         Ok(token_data.claims)
     }
 
-    /// Authenticate MQTT connection
-    pub async fn authenticate_mqtt(
-        &self,
-        connection: rumqttd::ConnectionId,
-    ) -> Result<rumqttd::ConnectionId> {
-        // Extract credentials from connection
-        // This would check username/password or client certificate
-        // For now, allow all connections
-        Ok(connection)
-    }
-
     /// Validate enrollment token
     pub async fn validate_enrollment_token(&self, token: &str) -> Result<(String, Vec<String>)> {
         let mut tokens = self.enrollment_tokens.write().await;
@@ -226,5 +215,45 @@ impl AuthService {
         }
 
         Err(CoordinatorError::Auth("Missing authentication".into()))
+    }
+}
+
+impl mqtt_broker::BrokerAuth for AuthService {
+    fn authenticate(
+        &self,
+        client_id: &str,
+        _username: Option<&str>,
+        password: Option<&str>,
+    ) -> bool {
+        if !self.config.enabled {
+            return true;
+        }
+        let Some(token) = password else {
+            return false;
+        };
+        match self.validate_token(token) {
+            Ok(claims) => claims.sub == client_id,
+            Err(_) => false,
+        }
+    }
+
+    fn authorize_publish(&self, client_id: &str, topic: &str) -> bool {
+        if !self.config.enabled {
+            return true;
+        }
+        // A node may only publish under `oxide/<mesh>/<client_id>/...`
+        let mut parts = topic.splitn(4, '/');
+        matches!(
+            (parts.next(), parts.next(), parts.next()),
+            (Some("oxide"), Some(_mesh), Some(node)) if node == client_id
+        )
+    }
+
+    fn authorize_subscribe(&self, client_id: &str, filter: &str) -> bool {
+        if !self.config.enabled {
+            return true;
+        }
+        // Disallow cross-mesh wildcard subscriptions at root
+        !filter.is_empty() && !filter.starts_with('#') && !client_id.is_empty()
     }
 }

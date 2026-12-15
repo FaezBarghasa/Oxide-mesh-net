@@ -1,0 +1,17 @@
+[package]
+name = "oxide-sim"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+repository = { workspace = true }
+categories = ["network-programming", "simulation"]
+description = "Deterministic discrete-event network, NAT, and DPI censor simulator for oxide-mesh-net"
+
+[dependencies]
+oxide-core = { path = "../oxide-core" }
+oxide-protocol = { path = "../oxide-protocol" }
+oxide-transport = { path = "../oxide-transport" }
+tokio = { workspace = true }
+rand = { workspace = true }
+parking_lot = { workspace = true }
+bytes = { workspace = true }

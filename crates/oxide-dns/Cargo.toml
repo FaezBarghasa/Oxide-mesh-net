@@ -8,7 +8,6 @@ categories = ["network-programming"]
 description = "MagicDNS and Split-DNS engine for oxide-mesh-net"
 
 [dependencies]
-oxide-core = { path = "../oxide-core" }
 tokio = { workspace = true }
 tracing = { workspace = true }
 thiserror = { workspace = true }
