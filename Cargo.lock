@@ -6353,7 +6353,6 @@ dependencies = [
  "dioxus",
  "dioxus-ssr",
  "futures-util",
- "oxide-core",
  "postcard",
  "serde",
  "serde_json",
