@@ -49,26 +49,32 @@ pub fn App() -> Element {
             }
 
             // Desktop Sidebar Navigation
-            aside { class: "app-sidebar",
-                div { class: "nav-group",
+            aside { class: "app-sidebar", aria_label: "Primary Navigation",
+                nav { class: "nav-group",
                     div { class: "nav-label", "Mesh Network" }
 
-                    div {
+                    button {
+                        r#type: "button",
                         class: if app.current_view == ActiveView::Dashboard { "nav-item active" } else { "nav-item" },
+                        aria_current: if app.current_view == ActiveView::Dashboard { "page" } else { "false" },
                         onclick: move |_| state.write().current_view = ActiveView::Dashboard,
                         IconActivity { size: 16 }
                         "Dashboard"
                     }
 
-                    div {
+                    button {
+                        r#type: "button",
                         class: if app.current_view == ActiveView::Routing { "nav-item active" } else { "nav-item" },
+                        aria_current: if app.current_view == ActiveView::Routing { "page" } else { "false" },
                         onclick: move |_| state.write().current_view = ActiveView::Routing,
                         IconGlobe { size: 16 }
                         "Routing & Egress"
                     }
 
-                    div {
+                    button {
+                        r#type: "button",
                         class: if app.current_view == ActiveView::Obfuscation { "nav-item active" } else { "nav-item" },
+                        aria_current: if app.current_view == ActiveView::Obfuscation { "page" } else { "false" },
                         onclick: move |_| state.write().current_view = ActiveView::Obfuscation,
                         IconLock { size: 16 }
                         "Stealth & Anti-DPI"
@@ -76,29 +82,37 @@ pub fn App() -> Element {
 
                     div { class: "nav-label", style: "margin-top: 12px;", "Security & Identity" }
 
-                    div {
+                    button {
+                        r#type: "button",
                         class: if app.current_view == ActiveView::Identity { "nav-item active" } else { "nav-item" },
+                        aria_current: if app.current_view == ActiveView::Identity { "page" } else { "false" },
                         onclick: move |_| state.write().current_view = ActiveView::Identity,
                         IconShield { size: 16 }
                         "Zero-Trust & ACL"
                     }
 
-                    div {
+                    button {
+                        r#type: "button",
                         class: if app.current_view == ActiveView::Services { "nav-item active" } else { "nav-item" },
+                        aria_current: if app.current_view == ActiveView::Services { "page" } else { "false" },
                         onclick: move |_| state.write().current_view = ActiveView::Services,
                         IconServer { size: 16 }
                         "Network Services"
                     }
 
-                    div {
+                    button {
+                        r#type: "button",
                         class: if app.current_view == ActiveView::Audit { "nav-item active" } else { "nav-item" },
+                        aria_current: if app.current_view == ActiveView::Audit { "page" } else { "false" },
                         onclick: move |_| state.write().current_view = ActiveView::Audit,
                         IconDatabase { size: 16 }
                         "Merkle Ledger & Debug"
                     }
 
-                    div {
+                    button {
+                        r#type: "button",
                         class: if app.current_view == ActiveView::Platform { "nav-item active" } else { "nav-item" },
+                        aria_current: if app.current_view == ActiveView::Platform { "page" } else { "false" },
                         onclick: move |_| state.write().current_view = ActiveView::Platform,
                         IconCpu { size: 16 }
                         "Platform & Adapters"
@@ -124,37 +138,63 @@ pub fn App() -> Element {
                 }
             }
 
-            // Mobile Bottom Navigation Bar
-            nav { class: "mobile-nav",
-                div {
+            // Mobile Bottom Navigation Bar (all 7 views reachable)
+            nav { class: "mobile-nav", aria_label: "Mobile Navigation",
+                button {
+                    r#type: "button",
                     class: if app.current_view == ActiveView::Dashboard { "mobile-nav-item active" } else { "mobile-nav-item" },
+                    aria_current: if app.current_view == ActiveView::Dashboard { "page" } else { "false" },
                     onclick: move |_| state.write().current_view = ActiveView::Dashboard,
                     IconActivity { size: 18 }
                     span { "Status" }
                 }
-                div {
+                button {
+                    r#type: "button",
                     class: if app.current_view == ActiveView::Routing { "mobile-nav-item active" } else { "mobile-nav-item" },
+                    aria_current: if app.current_view == ActiveView::Routing { "page" } else { "false" },
                     onclick: move |_| state.write().current_view = ActiveView::Routing,
                     IconGlobe { size: 18 }
                     span { "Routing" }
                 }
-                div {
+                button {
+                    r#type: "button",
                     class: if app.current_view == ActiveView::Obfuscation { "mobile-nav-item active" } else { "mobile-nav-item" },
+                    aria_current: if app.current_view == ActiveView::Obfuscation { "page" } else { "false" },
                     onclick: move |_| state.write().current_view = ActiveView::Obfuscation,
                     IconLock { size: 18 }
                     span { "Stealth" }
                 }
-                div {
+                button {
+                    r#type: "button",
                     class: if app.current_view == ActiveView::Identity { "mobile-nav-item active" } else { "mobile-nav-item" },
+                    aria_current: if app.current_view == ActiveView::Identity { "page" } else { "false" },
                     onclick: move |_| state.write().current_view = ActiveView::Identity,
                     IconShield { size: 18 }
                     span { "Access" }
                 }
-                div {
+                button {
+                    r#type: "button",
                     class: if app.current_view == ActiveView::Services { "mobile-nav-item active" } else { "mobile-nav-item" },
+                    aria_current: if app.current_view == ActiveView::Services { "page" } else { "false" },
                     onclick: move |_| state.write().current_view = ActiveView::Services,
                     IconServer { size: 18 }
                     span { "Services" }
+                }
+                button {
+                    r#type: "button",
+                    class: if app.current_view == ActiveView::Audit { "mobile-nav-item active" } else { "mobile-nav-item" },
+                    aria_current: if app.current_view == ActiveView::Audit { "page" } else { "false" },
+                    onclick: move |_| state.write().current_view = ActiveView::Audit,
+                    IconDatabase { size: 18 }
+                    span { "Audit" }
+                }
+                button {
+                    r#type: "button",
+                    class: if app.current_view == ActiveView::Platform { "mobile-nav-item active" } else { "mobile-nav-item" },
+                    aria_current: if app.current_view == ActiveView::Platform { "page" } else { "false" },
+                    onclick: move |_| state.write().current_view = ActiveView::Platform,
+                    IconCpu { size: 18 }
+                    span { "Platform" }
                 }
             }
         }

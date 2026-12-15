@@ -108,6 +108,9 @@ pub fn ObfuscationView(state: Signal<AppState>) -> Element {
                             input {
                                 class: "input-text input-mono",
                                 value: "{reality.sni_target}",
+                                oninput: move |evt| {
+                                    state.write().reality_config.sni_target = evt.value();
+                                }
                             }
                         }
 

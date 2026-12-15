@@ -71,7 +71,7 @@ impl Default for AppState {
                 pps_out: 5_310,
                 current_mtu: 1420,
                 overlay_ipv4: "100.64.0.42".to_string(),
-                overlay_ipv6: "fd00:0x1d:e::42".to_string(),
+                overlay_ipv6: "fd00:1d:e::42".to_string(),
                 active_threads: 8,
                 nat_type: NatType::RestrictedCone,
                 throughput_history: vec![

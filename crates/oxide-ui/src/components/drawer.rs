@@ -24,13 +24,24 @@ pub fn Drawer(props: DrawerProps) -> Element {
             onclick: move |_| props.on_close.call(()),
             div {
                 class: "drawer",
+                role: "dialog",
+                aria_modal: "true",
+                aria_label: "{props.title}",
+                tabindex: "-1",
+                onkeydown: move |evt| {
+                    if evt.key() == Key::Escape {
+                        props.on_close.call(());
+                    }
+                },
                 onclick: |evt| evt.stop_propagation(),
                 div {
                     style: "display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border-subtle); padding-bottom: 14px;",
                     h3 { style: "font-size: 16px; font-weight: 700; letter-spacing: -0.01em;", "{props.title}" }
                     button {
+                        r#type: "button",
                         class: "btn btn-ghost",
-                        style: "padding: 4px; border-radius: 50%;",
+                        aria_label: "Close diagnostic drawer",
+                        style: "min-width: 44px; min-height: 44px; padding: 8px; border-radius: 50%;",
                         onclick: move |_| props.on_close.call(()),
                         IconClose { size: 18 }
                     }

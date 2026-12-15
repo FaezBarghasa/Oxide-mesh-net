@@ -42,6 +42,9 @@ fn test_embedded_css_design_tokens() {
     assert!(css.contains(".app-sidebar"));
     assert!(css.contains(".mobile-nav"));
     assert!(css.contains("@media (max-width: 860px)"));
+    assert!(css.contains(":focus-visible"));
+    assert!(css.contains("prefers-reduced-motion"));
+    assert!(!css.contains("--text-muted: #5e5e6a;"));
 }
 
 #[test]
@@ -57,4 +60,8 @@ fn test_headless_app_dom_render() {
     assert!(rendered.contains("Routing"));
     assert!(rendered.contains("Stealth"));
     assert!(rendered.contains("mobile-nav"));
+    assert!(rendered.contains("aria-current=\"page\""));
+    assert!(rendered.contains("<button"));
+    assert!(rendered.contains("Audit"));
+    assert!(rendered.contains("Platform"));
 }
