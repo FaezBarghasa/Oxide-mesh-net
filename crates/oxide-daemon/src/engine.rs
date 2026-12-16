@@ -155,6 +155,19 @@ impl DaemonEngine {
         &self.magic_dns
     }
 
+    fn evaluate_stream_acl(&self, dst_port: u16) -> bool {
+        let meta = PacketMeta {
+            src_ip: OverlayIp::V4(self.config.overlay_ipv4),
+            dst_ip: OverlayIp::V4(self.config.overlay_ipv4),
+            src_identity: None,
+            protocol: Protocol::Tcp,
+            src_port: 0,
+            dst_port,
+            direction: oxide_acl::rules::AclDirection::Ingress,
+        };
+        self.acl_engine.load().evaluate(&meta) != oxide_acl::rules::AclResult::Deny
+    }
+
     /// Multiplex incoming QUIC bidirectional streams (`/oxide/ssh/1`, `/oxide/drop/1`, `/oxide/netstack/1`).
     pub async fn run_bi_stream_mux(
         self: Arc<Self>,
@@ -169,6 +182,11 @@ impl DaemonEngine {
                 }
                 match tag[0] {
                     0x01 => {
+                        if !eng.evaluate_stream_acl(22) {
+                            let _ = send.write_all(b"ERR:ACL_DENIED\n").await;
+                            let _ = send.finish();
+                            return;
+                        }
                         // /oxide/ssh/1: execute single command or interactive line shell
                         let mut cmd_buf = Vec::new();
                         if recv
@@ -191,6 +209,11 @@ impl DaemonEngine {
                         let _ = send.finish();
                     }
                     0x02 => {
+                        if !eng.evaluate_stream_acl(4433) {
+                            let _ = send.write_all(b"ERR:ACL_DENIED\n").await;
+                            let _ = send.finish();
+                            return;
+                        }
                         // /oxide/drop/1: [u16 name_len][name][32B blake3][payload]
                         let mut len_buf = [0u8; 2];
                         if recv.read_exact(&mut len_buf).await.is_err() {
@@ -237,6 +260,16 @@ impl DaemonEngine {
                             return;
                         }
                         let addr = String::from_utf8_lossy(&addr_buf).to_string();
+                        let dst_port = addr
+                            .rsplit(':')
+                            .next()
+                            .and_then(|p| p.parse::<u16>().ok())
+                            .unwrap_or(0);
+                        if !eng.evaluate_stream_acl(dst_port) {
+                            let _ = send.write_all(b"ERR:ACL_DENIED\n").await;
+                            let _ = send.finish();
+                            return;
+                        }
                         if let Ok(mut tcp) = tokio::net::TcpStream::connect(&addr).await {
                             let (mut tcp_r, mut tcp_w) = tcp.split();
                             let _ = tokio::join!(
@@ -564,6 +597,19 @@ impl DaemonEngine {
             }
         }
 
+        // Spawn MagicDNS UDP listener & register local node
+        if engine.config.enable_dns {
+            engine.magic_dns.register_peer(
+                &engine.config.node_id.to_string(),
+                engine.config.overlay_ipv4,
+                Some(engine.config.overlay_ipv6),
+            );
+            match engine.magic_dns.clone().start_udp_listener().await {
+                Ok(addr) => info!("MagicDNS UDP listener bound on {addr}"),
+                Err(e) => warn!("MagicDNS UDP listener bind warning: {e}"),
+            }
+        }
+
         // Spawn DNS watchdog background task
         if let Some(ref watchdog) = engine.dns_watchdog {
             let wd = watchdog.clone();
@@ -640,18 +686,35 @@ impl IpcHandler for DaemonEngine {
                 };
                 IpcResponse::Status(status)
             }
-            IpcRequest::Up { config_path: _ } => IpcResponse::Success {
-                message: format!(
-                    "Oxide mesh network interface '{}' is online",
-                    self.config.tun_name
-                ),
-            },
-            IpcRequest::Down => IpcResponse::Success {
-                message: format!(
-                    "Oxide mesh network interface '{}' is offline",
-                    self.config.tun_name
-                ),
-            },
+            IpcRequest::Up { config_path: _ } => {
+                self.tunnel_active.store(true, Ordering::Relaxed);
+                self.magic_dns.register_peer(
+                    &self.config.node_id.to_string(),
+                    self.config.overlay_ipv4,
+                    Some(self.config.overlay_ipv6),
+                );
+                let coord_note = if let Some(ref url) = self.config.coordinator_url {
+                    let _opts = self.build_signaling_options(url, 1883);
+                    format!(" (coordinator signaling ready: {url})")
+                } else {
+                    String::new()
+                };
+                IpcResponse::Success {
+                    message: format!(
+                        "Oxide mesh network interface '{}' is online{}",
+                        self.config.tun_name, coord_note
+                    ),
+                }
+            }
+            IpcRequest::Down => {
+                self.tunnel_active.store(false, Ordering::Relaxed);
+                IpcResponse::Success {
+                    message: format!(
+                        "Oxide mesh network interface '{}' is offline",
+                        self.config.tun_name
+                    ),
+                }
+            }
             IpcRequest::Routes => {
                 let table = self.rcu_router.load_table();
                 let routes = table
@@ -831,10 +894,36 @@ impl IpcHandler for DaemonEngine {
                     message: format!("Oxide-SSH QUIC channel ready for '{target}'"),
                 }
             }
+            IpcRequest::SshExec { target, command } => {
+                let Some(handle) = self.transport_handle_fast() else {
+                    return IpcResponse::Error {
+                        error: format!("No active QUIC transport for Oxide-SSH target '{target}'"),
+                    };
+                };
+                let Ok(peer_id) = target.parse::<NodeId>() else {
+                    return IpcResponse::Error {
+                        error: format!("Invalid peer NodeId '{target}'"),
+                    };
+                };
+                match handle.open_bi_stream(peer_id).await {
+                    Ok((mut send, mut recv)) => {
+                        let _ = send.write_all(&[0x01]).await;
+                        let _ = send.write_all(command.as_bytes()).await;
+                        let _ = send.finish();
+                        let out = recv.read_to_end(256 * 1024).await.unwrap_or_default();
+                        IpcResponse::Success {
+                            message: String::from_utf8_lossy(&out).to_string(),
+                        }
+                    }
+                    Err(e) => IpcResponse::Error {
+                        error: format!("Oxide-SSH stream error: {e}"),
+                    },
+                }
+            }
             IpcRequest::DropSend {
                 target,
                 filename,
-                size_bytes,
+                payload,
                 blake3_hex,
             } => {
                 let Some(handle) = self.transport_handle_fast() else {
@@ -842,16 +931,35 @@ impl IpcHandler for DaemonEngine {
                         error: format!("No active QUIC transport for Oxide-Drop target '{target}'"),
                     };
                 };
-                if let Ok(peer_id) = target.parse::<NodeId>()
-                    && let Ok((mut send, _recv)) = handle.open_bi_stream(peer_id).await
-                {
-                    let _ = send.write_all(&[0x02]).await;
-                    let _ = send.finish();
-                }
-                IpcResponse::Success {
-                    message: format!(
-                        "Oxide-Drop queued '{filename}' ({size_bytes} B, blake3={blake3_hex}) -> '{target}'"
-                    ),
+                let Ok(peer_id) = target.parse::<NodeId>() else {
+                    return IpcResponse::Error {
+                        error: format!("Invalid peer NodeId '{target}'"),
+                    };
+                };
+                let hash = blake3::hash(&payload);
+                let name_bytes = filename.as_bytes();
+                let name_len = (name_bytes.len().min(u16::MAX as usize)) as u16;
+                match handle.open_bi_stream(peer_id).await {
+                    Ok((mut send, mut recv)) => {
+                        let _ = send.write_all(&[0x02]).await;
+                        let _ = send.write_all(&name_len.to_be_bytes()).await;
+                        let _ = send.write_all(&name_bytes[..name_len as usize]).await;
+                        let _ = send.write_all(hash.as_bytes()).await;
+                        let _ = send.write_all(&payload).await;
+                        let _ = send.finish();
+                        let ack = recv.read_to_end(1024).await.unwrap_or_default();
+                        let ack_str = String::from_utf8_lossy(&ack);
+                        IpcResponse::Success {
+                            message: format!(
+                                "Oxide-Drop sent '{filename}' ({} B, blake3={blake3_hex}) -> '{target}': {}",
+                                payload.len(),
+                                ack_str.trim()
+                            ),
+                        }
+                    }
+                    Err(e) => IpcResponse::Error {
+                        error: format!("Oxide-Drop stream error: {e}"),
+                    },
                 }
             }
             IpcRequest::ResolveDns { query } => {

@@ -108,7 +108,15 @@ fn test_two_node_netns_veth_connectivity() {
 
 #[tokio::test]
 async fn test_daemon_engine_release_readiness_smoke() {
+    use oxide_daemon::ipc::protocol::{IpcRequest, IpcResponse};
+    use oxide_daemon::ipc::socket::IpcHandler;
+
     let engine = DaemonEngine::new(DaemonConfig::default());
+    let up_resp = engine
+        .handle_request(IpcRequest::Up { config_path: None })
+        .await;
+    assert!(matches!(up_resp, IpcResponse::Success { .. }));
+
     engine.magic_dns().register_peer(
         "release-node",
         std::net::Ipv4Addr::new(100, 64, 0, 77),
@@ -118,4 +126,7 @@ async fn test_daemon_engine_release_readiness_smoke() {
         engine.magic_dns().lookup_a("release-node.mesh.oxide"),
         Some(std::net::Ipv4Addr::new(100, 64, 0, 77))
     );
+
+    let down_resp = engine.handle_request(IpcRequest::Down).await;
+    assert!(matches!(down_resp, IpcResponse::Success { .. }));
 }

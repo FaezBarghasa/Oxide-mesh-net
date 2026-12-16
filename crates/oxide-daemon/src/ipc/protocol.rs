@@ -38,10 +38,14 @@ pub enum IpcRequest {
     SshStart {
         target: String,
     },
+    SshExec {
+        target: String,
+        command: String,
+    },
     DropSend {
         target: String,
         filename: String,
-        size_bytes: u64,
+        payload: Vec<u8>,
         blake3_hex: String,
     },
     ResolveDns {

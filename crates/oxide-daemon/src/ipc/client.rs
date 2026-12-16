@@ -175,19 +175,32 @@ impl IpcClient {
         }
     }
 
+    /// Execute a command on a mesh peer via Oxide-SSH
+    pub async fn ssh_exec(
+        &mut self,
+        target: String,
+        command: String,
+    ) -> Result<String, std::io::Error> {
+        match self.send(&IpcRequest::SshExec { target, command }).await? {
+            IpcResponse::Success { message } => Ok(message),
+            IpcResponse::Error { error } => Err(Error::other(error)),
+            _ => Err(Error::new(ErrorKind::InvalidData, "Unexpected response")),
+        }
+    }
+
     /// Queue a BLAKE3-verified Oxide-Drop file transfer
     pub async fn drop_send(
         &mut self,
         target: String,
         filename: String,
-        size_bytes: u64,
+        payload: Vec<u8>,
         blake3_hex: String,
     ) -> Result<String, std::io::Error> {
         match self
             .send(&IpcRequest::DropSend {
                 target,
                 filename,
-                size_bytes,
+                payload,
                 blake3_hex,
             })
             .await?

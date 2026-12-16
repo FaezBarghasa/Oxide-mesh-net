@@ -124,8 +124,11 @@ enum Commands {
 
     /// Connect to a peer via direct mesh SSH
     Ssh {
-        /// Destination peer hostname or overlay IP
+        /// Destination peer hostname or NodeId
         target: String,
+        /// Optional command to execute remotely
+        #[arg(trailing_var_arg = true)]
+        command: Vec<String>,
     },
 
     /// Send a file to a mesh peer (Taildrop equivalent)
@@ -482,9 +485,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("  PEM Certificate:    /var/lib/oxide/certs/{}.crt", domain);
             println!("  Private Key:        /var/lib/oxide/certs/{}.key", domain);
         }
-        Commands::Ssh { target } => {
-            let res = client.ssh_start(target).await?;
-            println!("{res}");
+        Commands::Ssh { target, command } => {
+            if command.is_empty() {
+                let res = client.ssh_start(target).await?;
+                println!("{res}");
+            } else {
+                let res = client.ssh_exec(target, command.join(" ")).await?;
+                print!("{res}");
+            }
         }
         Commands::Drop { target, file } => {
             let bytes = std::fs::read(&file)?;
@@ -494,9 +502,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .and_then(|n| n.to_str())
                 .unwrap_or("payload.bin")
                 .to_string();
-            let res = client
-                .drop_send(target, filename, bytes.len() as u64, digest)
-                .await?;
+            let res = client.drop_send(target, filename, bytes, digest).await?;
             println!("{res}");
         }
         Commands::Acl(AclCommand { action }) => match action {
