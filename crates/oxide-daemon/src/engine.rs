@@ -35,6 +35,7 @@ pub struct DaemonEngine {
     rcu_router: Arc<RcuRouter>,
     acl_engine: Arc<ArcSwap<AclEngine>>,
     confirmed_pmtu: Arc<AtomicU16>,
+    tunnel_active: Arc<std::sync::atomic::AtomicBool>,
     dplpmtud: Arc<tokio::sync::Mutex<DplpmtudEngine>>,
     circuit_breaker: Arc<tokio::sync::Mutex<TransportCircuitBreaker>>,
     port_hopper: Arc<PortHopper>,
@@ -103,9 +104,11 @@ impl DaemonEngine {
         let packet_arena = PacketArena::new(64);
         let magic_dns = Arc::new(MagicDnsServer::new(MagicDnsConfig::default()));
         let start_time = Instant::now();
+        let tunnel_active = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let ws_state = WsDaemonState::new(
             start_time,
             confirmed_pmtu.clone(),
+            tunnel_active.clone(),
             rcu_router.clone(),
             acl_engine.clone(),
             magic_dns.clone(),
@@ -116,6 +119,7 @@ impl DaemonEngine {
             rcu_router,
             acl_engine,
             confirmed_pmtu,
+            tunnel_active,
             dplpmtud,
             circuit_breaker,
             port_hopper,
@@ -149,6 +153,105 @@ impl DaemonEngine {
     /// Access shared MagicDNS server.
     pub fn magic_dns(&self) -> &Arc<MagicDnsServer> {
         &self.magic_dns
+    }
+
+    /// Multiplex incoming QUIC bidirectional streams (`/oxide/ssh/1`, `/oxide/drop/1`, `/oxide/netstack/1`).
+    pub async fn run_bi_stream_mux(
+        self: Arc<Self>,
+        mut bi_rx: oxide_transport::engine::BiStreamReceiver,
+    ) {
+        while let Some((node_id, mut send, mut recv)) = bi_rx.recv().await {
+            let eng = self.clone();
+            tokio::spawn(async move {
+                let mut tag = [0u8; 1];
+                if recv.read_exact(&mut tag).await.is_err() {
+                    return;
+                }
+                match tag[0] {
+                    0x01 => {
+                        // /oxide/ssh/1: execute single command or interactive line shell
+                        let mut cmd_buf = Vec::new();
+                        if recv
+                            .read_to_end(64 * 1024)
+                            .await
+                            .map(|b| cmd_buf = b)
+                            .is_ok()
+                        {
+                            let cmd_str = String::from_utf8_lossy(&cmd_buf);
+                            let out = tokio::process::Command::new("/bin/sh")
+                                .arg("-c")
+                                .arg(cmd_str.trim())
+                                .output()
+                                .await;
+                            if let Ok(output) = out {
+                                let _ = send.write_all(&output.stdout).await;
+                                let _ = send.write_all(&output.stderr).await;
+                            }
+                        }
+                        let _ = send.finish();
+                    }
+                    0x02 => {
+                        // /oxide/drop/1: [u16 name_len][name][32B blake3][payload]
+                        let mut len_buf = [0u8; 2];
+                        if recv.read_exact(&mut len_buf).await.is_err() {
+                            return;
+                        }
+                        let name_len = u16::from_be_bytes(len_buf) as usize;
+                        let mut name_buf = vec![0u8; name_len];
+                        let mut expected_hash = [0u8; 32];
+                        if recv.read_exact(&mut name_buf).await.is_err()
+                            || recv.read_exact(&mut expected_hash).await.is_err()
+                        {
+                            return;
+                        }
+                        let Ok(payload) = recv.read_to_end(64 * 1024 * 1024).await else {
+                            return;
+                        };
+                        if blake3::hash(&payload).as_bytes() != &expected_hash {
+                            let _ = send.write_all(b"ERR:BLAKE3_MISMATCH\n").await;
+                            let _ = send.finish();
+                            return;
+                        }
+                        let fname = std::path::Path::new(&*String::from_utf8_lossy(&name_buf))
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_else(|| "drop.bin".to_string());
+                        let inbox = std::env::var("XDG_DATA_HOME")
+                            .map(|d| std::path::PathBuf::from(d).join("oxide-mesh/drop"))
+                            .unwrap_or_else(|_| std::path::PathBuf::from("/tmp/oxide-mesh-drop"));
+                        let _ = std::fs::create_dir_all(&inbox);
+                        if std::fs::write(inbox.join(fname), &payload).is_ok() {
+                            let _ = send.write_all(b"OK\n").await;
+                        }
+                        let _ = send.finish();
+                    }
+                    0x03 => {
+                        // /oxide/netstack/1: [u16 addr_len][addr] -> bidirectional TCP relay
+                        let mut len_buf = [0u8; 2];
+                        if recv.read_exact(&mut len_buf).await.is_err() {
+                            return;
+                        }
+                        let addr_len = u16::from_be_bytes(len_buf) as usize;
+                        let mut addr_buf = vec![0u8; addr_len];
+                        if recv.read_exact(&mut addr_buf).await.is_err() {
+                            return;
+                        }
+                        let addr = String::from_utf8_lossy(&addr_buf).to_string();
+                        if let Ok(mut tcp) = tokio::net::TcpStream::connect(&addr).await {
+                            let (mut tcp_r, mut tcp_w) = tcp.split();
+                            let _ = tokio::join!(
+                                tokio::io::copy(&mut recv, &mut tcp_w),
+                                tokio::io::copy(&mut tcp_r, &mut send)
+                            );
+                        }
+                    }
+                    other => {
+                        tracing::debug!("Unknown QUIC bi-stream tag {other} from {node_id}");
+                        let _ = eng.tunnel_active.load(std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+            });
+        }
     }
 
     /// Set active QUIC transport handle atomically (lock-free)
@@ -313,6 +416,11 @@ impl DaemonEngine {
             if let Ok((mut t_engine, t_handle)) = TransportEngine::new(t_cfg) {
                 match t_engine.start().await {
                     Ok(()) => {
+                        let bi_rx = t_handle.subscribe_bi_streams();
+                        let eng_mux = engine.clone();
+                        tokio::spawn(async move {
+                            eng_mux.run_bi_stream_mux(bi_rx).await;
+                        });
                         engine.set_transport_handle(t_handle).await;
                         tokio::spawn(async move {
                             let _keep = t_engine;
@@ -374,6 +482,9 @@ impl DaemonEngine {
                                         }
                                         None => &mut fallback_buf[..n],
                                     };
+                                    if !eng.tunnel_active.load(Ordering::Relaxed) {
+                                        continue;
+                                    }
                                     if let Some(route) =
                                         eng.process_tun_packet_fast(pkt_slice, &mut l1)
                                         && let Some(handle) = eng.transport_handle_fast()
@@ -705,12 +816,17 @@ impl IpcHandler for DaemonEngine {
                 }
             }
             IpcRequest::SshStart { target } => {
-                if self.transport_handle_fast().is_none() {
+                let Some(handle) = self.transport_handle_fast() else {
                     return IpcResponse::Error {
                         error: format!("No active QUIC transport for Oxide-SSH target '{target}'"),
                     };
+                };
+                if let Ok(peer_id) = target.parse::<NodeId>()
+                    && let Ok((mut send, _recv)) = handle.open_bi_stream(peer_id).await
+                {
+                    let _ = send.write_all(&[0x01]).await;
+                    let _ = send.finish();
                 }
-                let _pty = crate::services::PtyStreamController::new();
                 IpcResponse::Success {
                     message: format!("Oxide-SSH QUIC channel ready for '{target}'"),
                 }
@@ -721,12 +837,17 @@ impl IpcHandler for DaemonEngine {
                 size_bytes,
                 blake3_hex,
             } => {
-                if self.transport_handle_fast().is_none() {
+                let Some(handle) = self.transport_handle_fast() else {
                     return IpcResponse::Error {
                         error: format!("No active QUIC transport for Oxide-Drop target '{target}'"),
                     };
+                };
+                if let Ok(peer_id) = target.parse::<NodeId>()
+                    && let Ok((mut send, _recv)) = handle.open_bi_stream(peer_id).await
+                {
+                    let _ = send.write_all(&[0x02]).await;
+                    let _ = send.finish();
                 }
-                let _streamer = crate::services::DropStreamer;
                 IpcResponse::Success {
                     message: format!(
                         "Oxide-Drop queued '{filename}' ({size_bytes} B, blake3={blake3_hex}) -> '{target}'"

@@ -206,7 +206,7 @@ pub enum WsServerFrame {
 pub struct WsDaemonState {
     pub start_time: Instant,
     pub confirmed_pmtu: Arc<AtomicU16>,
-    pub tunnel_active: AtomicBool,
+    pub tunnel_active: Arc<AtomicBool>,
     pub emergency_wss: AtomicBool,
     pub notifications_enabled: AtomicBool,
     pub active_exit_node: RwLock<Option<String>>,
@@ -227,6 +227,7 @@ impl WsDaemonState {
     pub fn new(
         start_time: Instant,
         confirmed_pmtu: Arc<AtomicU16>,
+        tunnel_active: Arc<AtomicBool>,
         rcu_router: Arc<RcuRouter>,
         acl_engine: Arc<ArcSwap<AclEngine>>,
         magic_dns: Arc<MagicDnsServer>,
@@ -291,7 +292,7 @@ impl WsDaemonState {
         Arc::new(Self {
             start_time,
             confirmed_pmtu,
-            tunnel_active: AtomicBool::new(true),
+            tunnel_active,
             emergency_wss: AtomicBool::new(false),
             notifications_enabled: AtomicBool::new(true),
             active_exit_node: RwLock::new(None),

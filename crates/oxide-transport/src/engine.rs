@@ -60,12 +60,16 @@ pub struct PeerDatapath {
     pub counters: PeerAtomicCounters,
 }
 
+pub type BiStreamSender = mpsc::UnboundedSender<(NodeId, SendStream, RecvStream)>;
+pub type BiStreamReceiver = mpsc::UnboundedReceiver<(NodeId, SendStream, RecvStream)>;
+
 /// Transport handle for lock-free zero-oneshot data-plane sending
 #[derive(Clone)]
 pub struct TransportHandle {
     event_tx: broadcast::Sender<TransportEvent>,
     command_tx: mpsc::UnboundedSender<TransportCommand>,
     datapath: Arc<ArcSwap<HashMap<NodeId, Arc<PeerDatapath>>>>,
+    bi_stream_tx: Arc<ArcSwap<Option<BiStreamSender>>>,
 }
 
 /// Internal transport commands
@@ -130,6 +134,7 @@ pub struct TransportEngine {
     event_tx: broadcast::Sender<TransportEvent>,
     command_rx: Option<mpsc::UnboundedReceiver<TransportCommand>>,
     stats: Arc<RwLock<TransportStats>>,
+    bi_stream_tx: Arc<ArcSwap<Option<BiStreamSender>>>,
     _worker_handles: Vec<JoinHandle<()>>,
 }
 
@@ -139,6 +144,7 @@ impl TransportEngine {
         let (event_tx, _) = broadcast::channel(4096);
         let (command_tx, command_rx) = mpsc::unbounded_channel();
         let datapath = Arc::new(ArcSwap::from_pointee(HashMap::new()));
+        let bi_stream_tx = Arc::new(ArcSwap::from_pointee(None));
 
         let engine = Self {
             config,
@@ -149,6 +155,7 @@ impl TransportEngine {
             event_tx: event_tx.clone(),
             command_rx: Some(command_rx),
             stats: Arc::new(RwLock::new(TransportStats::default())),
+            bi_stream_tx: bi_stream_tx.clone(),
             _worker_handles: Vec::new(),
         };
 
@@ -156,6 +163,7 @@ impl TransportEngine {
             event_tx,
             command_tx,
             datapath,
+            bi_stream_tx,
         };
 
         Ok((engine, handle))
@@ -251,6 +259,7 @@ impl TransportEngine {
             let datapath = self.datapath.clone();
             let stats = self.stats.clone();
             let event_tx = self.event_tx.clone();
+            let bi_stream_tx = self.bi_stream_tx.clone();
             let endpoint_in = endpoint.clone();
 
             let accept_worker = tokio::spawn(async move {
@@ -260,6 +269,7 @@ impl TransportEngine {
                     let datapath = datapath.clone();
                     let stats = stats.clone();
                     let event_tx = event_tx.clone();
+                    let bi_stream_tx = bi_stream_tx.clone();
 
                     tokio::spawn(async move {
                         if let Ok(connection) = incoming.await {
@@ -306,8 +316,9 @@ impl TransportEngine {
                             let c2 = connections.clone();
                             let s2 = stats.clone();
                             let e2 = event_tx.clone();
+                            let b2 = bi_stream_tx.clone();
                             tokio::spawn(async move {
-                                Self::stream_receiver(c2, s2, e2, node_id).await;
+                                Self::stream_receiver(c2, s2, e2, b2, node_id).await;
                             });
                         }
                     });
@@ -451,8 +462,9 @@ impl TransportEngine {
         let s2 = stats.clone();
         let e2 = event_tx.clone();
 
+        let b2 = Arc::new(ArcSwap::from_pointee(None));
         tokio::spawn(async move {
-            Self::stream_receiver(c2, s2, e2, node_id).await;
+            Self::stream_receiver(c2, s2, e2, b2, node_id).await;
         });
 
         Ok(())
@@ -552,6 +564,7 @@ impl TransportEngine {
         connections: Arc<RwLock<HashMap<NodeId, ConnectionState>>>,
         stats: Arc<RwLock<TransportStats>>,
         event_tx: broadcast::Sender<TransportEvent>,
+        bi_stream_tx: Arc<ArcSwap<Option<BiStreamSender>>>,
         node_id: NodeId,
     ) {
         let conn = {
@@ -570,6 +583,15 @@ impl TransportEngine {
                     event_tx
                         .send(TransportEvent::StreamOpened { node_id, stream_id })
                         .ok();
+
+                    let (send, recv) = if let Some(tx) = bi_stream_tx.load().as_ref() {
+                        match tx.send((node_id, send, recv)) {
+                            Ok(()) => continue,
+                            Err(err) => (err.0.1, err.0.2),
+                        }
+                    } else {
+                        (send, recv)
+                    };
 
                     let stats = stats.clone();
                     let event_tx = event_tx.clone();
@@ -757,6 +779,24 @@ impl TransportHandle {
         })?;
         rx.await
             .map_err(|_| TransportError::Internal("Command channel closed".into()))?
+    }
+
+    /// Open a full bidirectional QUIC stream (`SendStream`, `RecvStream`) lock-free.
+    pub async fn open_bi_stream(&self, node_id: NodeId) -> Result<(SendStream, RecvStream)> {
+        let dp = self
+            .datapath
+            .load()
+            .get(&node_id)
+            .cloned()
+            .ok_or(TransportError::NotConnected)?;
+        dp.connection.open_bi().await.map_err(TransportError::Quinn)
+    }
+
+    /// Subscribe to incoming bidirectional QUIC streams for service multiplexing.
+    pub fn subscribe_bi_streams(&self) -> BiStreamReceiver {
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.bi_stream_tx.store(Arc::new(Some(tx)));
+        rx
     }
 
     /// Get transport statistics
