@@ -47,6 +47,8 @@ pub struct DaemonEngine {
     funnel_service: Arc<tokio::sync::Mutex<crate::services::FunnelService>>,
     packet_arena: Arc<PacketArena>,
     transport_handle: Arc<ArcSwap<Option<TransportHandle>>>,
+    ssh_tunnels:
+        Arc<tokio::sync::Mutex<std::collections::HashMap<u16, tokio::sync::oneshot::Sender<()>>>>,
     start_time: Instant,
 }
 
@@ -131,6 +133,7 @@ impl DaemonEngine {
             funnel_service,
             packet_arena,
             transport_handle: Arc::new(ArcSwap::from_pointee(None)),
+            ssh_tunnels: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
             start_time,
         }
     }
@@ -1058,32 +1061,46 @@ impl IpcHandler for DaemonEngine {
                             .local_addr()
                             .map(|a| a.port())
                             .unwrap_or(local_port);
+                        let (cancel_tx, mut cancel_rx) = tokio::sync::oneshot::channel::<()>();
+                        if let Some(prev) =
+                            self.ssh_tunnels.lock().await.insert(bound_port, cancel_tx)
+                        {
+                            let _ = prev.send(());
+                        }
                         let remote_addr = format!("127.0.0.1:{remote_port}");
                         tokio::spawn(async move {
-                            while let Ok((mut client_tcp, _)) = listener.accept().await {
-                                let h = handle.clone();
-                                let r_addr = remote_addr.clone();
-                                tokio::spawn(async move {
-                                    if let Ok((mut send, mut recv)) =
-                                        h.open_bi_stream(peer_id).await
-                                    {
-                                        let addr_bytes = r_addr.as_bytes();
-                                        let len = (addr_bytes.len().min(u16::MAX as usize)) as u16;
-                                        if send.write_all(&[0x03]).await.is_ok()
-                                            && send.write_all(&len.to_be_bytes()).await.is_ok()
-                                            && send
-                                                .write_all(&addr_bytes[..len as usize])
-                                                .await
-                                                .is_ok()
-                                        {
-                                            let (mut tcp_r, mut tcp_w) = client_tcp.split();
-                                            let _ = tokio::join!(
-                                                tokio::io::copy(&mut tcp_r, &mut send),
-                                                tokio::io::copy(&mut recv, &mut tcp_w)
-                                            );
-                                        }
+                            loop {
+                                tokio::select! {
+                                    _ = &mut cancel_rx => break,
+                                    accepted = listener.accept() => {
+                                        let Ok((mut client_tcp, _)) = accepted else {
+                                            break;
+                                        };
+                                        let h = handle.clone();
+                                        let r_addr = remote_addr.clone();
+                                        tokio::spawn(async move {
+                                            if let Ok((mut send, mut recv)) =
+                                                h.open_bi_stream(peer_id).await
+                                            {
+                                                let addr_bytes = r_addr.as_bytes();
+                                                let len = (addr_bytes.len().min(u16::MAX as usize)) as u16;
+                                                if send.write_all(&[0x03]).await.is_ok()
+                                                    && send.write_all(&len.to_be_bytes()).await.is_ok()
+                                                    && send
+                                                        .write_all(&addr_bytes[..len as usize])
+                                                        .await
+                                                        .is_ok()
+                                                {
+                                                    let (mut tcp_r, mut tcp_w) = client_tcp.split();
+                                                    let _ = tokio::join!(
+                                                        tokio::io::copy(&mut tcp_r, &mut send),
+                                                        tokio::io::copy(&mut recv, &mut tcp_w)
+                                                    );
+                                                }
+                                            }
+                                        });
                                     }
-                                });
+                                }
                             }
                         });
                         IpcResponse::Success {
@@ -1095,6 +1112,18 @@ impl IpcHandler for DaemonEngine {
                     Err(e) => IpcResponse::Error {
                         error: format!("Failed to bind local tunnel 127.0.0.1:{local_port}: {e}"),
                     },
+                }
+            }
+            IpcRequest::SshTunnelClose { local_port } => {
+                if let Some(cancel_tx) = self.ssh_tunnels.lock().await.remove(&local_port) {
+                    let _ = cancel_tx.send(());
+                    IpcResponse::Success {
+                        message: format!("Closed Oxide-SSH tunnel on 127.0.0.1:{local_port}"),
+                    }
+                } else {
+                    IpcResponse::Error {
+                        error: format!("No active Oxide-SSH tunnel on 127.0.0.1:{local_port}"),
+                    }
                 }
             }
             IpcRequest::DropSend {

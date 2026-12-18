@@ -92,7 +92,6 @@ tracing-subscriber = { version = "0.3", features = [
     "registry",
     "std",
 ] }
-eyre = "0.6"
 thiserror = "2.0.21"
 
 # Utilities

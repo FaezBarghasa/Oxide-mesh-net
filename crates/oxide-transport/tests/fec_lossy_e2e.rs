@@ -38,7 +38,11 @@ fn xor_fec_zero_alloc_recovers_one_drop_per_block_across_varying_lengths() {
 
     assert_eq!(recovered.len(), expected.len());
     for pkt in &expected {
-        assert!(recovered.contains(pkt), "missing recovered packet of len {}", pkt.len());
+        assert!(
+            recovered.contains(pkt),
+            "missing recovered packet of len {}",
+            pkt.len()
+        );
     }
 }
 

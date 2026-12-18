@@ -209,6 +209,18 @@ impl IpcClient {
         }
     }
 
+    /// Close an active local Oxide-SSH TCP tunnel by bound local port
+    pub async fn ssh_tunnel_close(&mut self, local_port: u16) -> Result<String, std::io::Error> {
+        match self
+            .send(&IpcRequest::SshTunnelClose { local_port })
+            .await?
+        {
+            IpcResponse::Success { message } => Ok(message),
+            IpcResponse::Error { error } => Err(Error::other(error)),
+            _ => Err(Error::new(ErrorKind::InvalidData, "Unexpected response")),
+        }
+    }
+
     /// Queue a BLAKE3-verified Oxide-Drop file transfer
     pub async fn drop_send(
         &mut self,

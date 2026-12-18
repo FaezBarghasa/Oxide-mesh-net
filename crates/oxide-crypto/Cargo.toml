@@ -11,7 +11,6 @@ description = "Cryptographic primitives for oxide-mesh-net"
 oxide-core = { path = "../oxide-core" }
 serde = { workspace = true, features = ["derive"] }
 thiserror = { workspace = true }
-eyre = { workspace = true }
 bytes = { workspace = true }
 zeroize = { workspace = true }
 rand = { workspace = true }

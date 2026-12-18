@@ -205,7 +205,7 @@ impl CdnEdgeTunnelClient {
     pub fn build_tls_connector() -> TlsConnector {
         let root_store =
             rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let provider = crate::config::pqc_crypto_provider(true);
         let cfg = rustls::ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .expect("valid TLS versions")

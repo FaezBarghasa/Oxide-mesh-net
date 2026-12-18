@@ -132,6 +132,9 @@ enum Commands {
         /// Forward local port to remote port (`LOCAL_PORT:REMOTE_PORT`) over `/oxide/netstack/1`
         #[arg(short = 'L', long, value_name = "LOCAL_PORT:REMOTE_PORT")]
         forward: Option<String>,
+        /// Close an active local SSH tunnel bound to `LOCAL_PORT`
+        #[arg(long, value_name = "LOCAL_PORT")]
+        close: Option<u16>,
         /// Optional command to execute remotely
         #[arg(trailing_var_arg = true)]
         command: Vec<String>,
@@ -514,9 +517,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             target,
             port,
             forward,
+            close,
             command,
         } => {
-            if let Some(spec) = forward {
+            if let Some(local_port) = close {
+                let res = client.ssh_tunnel_close(local_port).await?;
+                println!("{res}");
+            } else if let Some(spec) = forward {
                 let Some((l_str, r_str)) = spec.split_once(':') else {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::InvalidInput,
