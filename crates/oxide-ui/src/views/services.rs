@@ -166,18 +166,21 @@ pub fn ServicesView(state: Signal<AppState>) -> Element {
             Card {
                 title: Some("Oxide-SSH Integrated Ephemeral Terminal".to_string()),
                 header_action: Some(rsx! {
-                    Badge { variant: BadgeVariant::Cyan, "gateway-frankfurt.mesh.oxide (Active)" }
+                    if let Some(ref peer_id) = app.pty_peer_id {
+                        Badge { variant: BadgeVariant::Cyan, "{peer_id} (Active)" }
+                    } else {
+                        Badge { variant: BadgeVariant::Muted, "Idle" }
+                    }
                 }),
                 div { style: "display: flex; flex-direction: column; gap: 10px;",
                     div { class: "pty-terminal",
-                        div { "Connecting to gateway-frankfurt.mesh.oxide via QUIC stream #14..." }
-                        div { "Authenticated with node Ed25519 identity key. Ephemeral capability token granted." }
-                        div { "Linux gateway-frankfurt 6.11.0-oxide #1 SMP PREEMPT_DYNAMIC x86_64" }
-                        div { "Last login: Sat Sep 26 19:12:04 2026 from 100.64.0.42" }
-                        div { style: "color: #10b981; margin-top: 8px;", "root@gateway-frankfurt:~# oxide-cli status --mesh-health" }
-                        div { "Overlay IPv4: 100.64.0.1 (Routing Active, 14 peers connected)" }
-                        div { "DPI Evasion:  Header Scramble ACTIVE (Magic: 0x8F4E2A1B)" }
-                        div { style: "color: #10b981; margin-top: 8px;", "root@gateway-frankfurt:~# _" }
+                        if app.pty_lines.is_empty() {
+                            div { style: "color: var(--text-secondary);", "No active PTY session. Select a peer and click Open Shell." }
+                        } else {
+                            for line in app.pty_lines.iter() {
+                                div { "{line}" }
+                            }
+                        }
                     }
 
                     div { style: "display: flex; gap: 8px; flex-wrap: wrap;",
@@ -286,6 +289,12 @@ pub fn ServicesView(state: Signal<AppState>) -> Element {
                         }
                     }
                     if !app.webrtc_signals.is_empty() {
+                        video {
+                            id: "oxide-webrtc-remote",
+                            autoplay: true,
+                            playsinline: true,
+                            style: "width: 100%; max-height: 220px; background: var(--bg-elevation-1); border-radius: var(--radius-sm); border: 1px solid var(--border-subtle);",
+                        }
                         div { class: "pty-terminal", style: "max-height: 110px; overflow-y: auto;",
                             for sig in app.webrtc_signals.iter() {
                                 div { "{sig}" }

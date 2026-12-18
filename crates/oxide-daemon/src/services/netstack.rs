@@ -66,6 +66,7 @@ pub struct UserspaceNetstackServer {
     stats: Arc<NetstackStats>,
     is_running: Arc<AtomicBool>,
     acl_engine: Option<Arc<ArcSwap<AclEngine>>>,
+    mesh_udp_tx: Option<tokio::sync::mpsc::UnboundedSender<(SocketAddr, Vec<u8>)>>,
 }
 
 impl UserspaceNetstackServer {
@@ -75,12 +76,32 @@ impl UserspaceNetstackServer {
             stats: Arc::new(NetstackStats::default()),
             is_running: Arc::new(AtomicBool::new(false)),
             acl_engine: None,
+            mesh_udp_tx: None,
         }
     }
 
     pub fn with_acl(mut self, acl_engine: Arc<ArcSwap<AclEngine>>) -> Self {
         self.acl_engine = Some(acl_engine);
         self
+    }
+
+    pub fn with_mesh_udp(
+        mut self,
+        mesh_udp_tx: tokio::sync::mpsc::UnboundedSender<(SocketAddr, Vec<u8>)>,
+    ) -> Self {
+        self.mesh_udp_tx = Some(mesh_udp_tx);
+        self
+    }
+
+    #[inline]
+    pub fn is_overlay_addr(sa: &SocketAddr) -> bool {
+        match sa {
+            SocketAddr::V4(v4) => {
+                let o = v4.ip().octets();
+                o[0] == 100 && (o[1] & 0xC0) == 64
+            }
+            SocketAddr::V6(v6) => v6.ip().segments()[0] == 0xfd7a,
+        }
     }
 
     /// Parse SOCKS5 initial greeting handshake
@@ -295,6 +316,7 @@ impl UserspaceNetstackServer {
                     Ok((mut client, _peer_addr)) => {
                         let stats = server.stats.clone();
                         let acl = server.acl_engine.clone();
+                        let mesh_udp = server.mesh_udp_tx.clone();
                         tokio::spawn(async move {
                             if let Ok(()) = Self::handle_socks5_greeting(&mut client).await
                                 && let Ok((cmd, udp_sock)) =
@@ -338,7 +360,7 @@ impl UserspaceNetstackServer {
                                     Socks5Command::UdpAssociate(_client_assoc_addr) => {
                                         if let Some(local_sock) = udp_sock {
                                             Self::run_udp_associate_relay(
-                                                client, local_sock, acl, stats,
+                                                client, local_sock, acl, mesh_udp, stats,
                                             )
                                             .await;
                                         }
@@ -435,6 +457,7 @@ impl UserspaceNetstackServer {
         mut client: TcpStream,
         local_sock: tokio::net::UdpSocket,
         acl_engine: Option<Arc<ArcSwap<AclEngine>>>,
+        mesh_udp_tx: Option<tokio::sync::mpsc::UnboundedSender<(SocketAddr, Vec<u8>)>>,
         stats: Arc<NetstackStats>,
     ) {
         let Ok(outbound_sock) = tokio::net::UdpSocket::bind("0.0.0.0:0").await else {
@@ -478,7 +501,13 @@ impl UserspaceNetstackServer {
                                     .and_then(|mut it| it.next()),
                             };
                             if let Some(sa) = dest {
-                                let _ = outbound_sock.send_to(payload, sa).await;
+                                if Self::is_overlay_addr(&sa)
+                                    && let Some(ref tx) = mesh_udp_tx
+                                {
+                                    let _ = tx.send((sa, payload.to_vec()));
+                                } else {
+                                    let _ = outbound_sock.send_to(payload, sa).await;
+                                }
                             }
                         }
                     }

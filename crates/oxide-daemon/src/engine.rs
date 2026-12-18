@@ -608,7 +608,8 @@ impl DaemonEngine {
                                             seq,
                                             bytes::Bytes::copy_from_slice(pkt_slice),
                                         ) {
-                                            if let Some(h2_tx) = eng.h2_fallback_tx.load().as_ref() {
+                                            if let Some(h2_tx) = eng.h2_fallback_tx.load().as_ref()
+                                            {
                                                 let _ = h2_tx.try_send(wire_pkt);
                                             } else {
                                                 let _ = handle.send_datagram_adaptive(
@@ -783,14 +784,17 @@ impl DaemonEngine {
                     };
                     if status == oxide_transport::circuit_breaker::CircuitStatus::FallbackH2
                         && eng.h2_fallback_tx.load().is_none()
-                        && let Some(ref cdn_prof) = eng.config.transport.cdn_fallback
-                        && let Ok(edge_addr) = format!(
-                            "{}:{}",
-                            cdn_prof.edge_ip.as_deref().unwrap_or(&cdn_prof.edge_domain),
-                            cdn_prof.port
-                        )
-                        .parse()
+                        && eng.config.transport.cdn_bridge.enabled
+                        && !eng.config.transport.cdn_bridge.edge_domain.is_empty()
                     {
+                        let cdn_prof = &eng.config.transport.cdn_bridge;
+                        let edge_addr: std::net::SocketAddr = cdn_prof
+                            .edge_addr
+                            .as_deref()
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or_else(|| {
+                                std::net::SocketAddr::from(([127, 0, 0, 1], cdn_prof.port))
+                            });
                         let h2_cfg = oxide_transport::h2_fallback::H2FallbackConfig {
                             edge_domain: cdn_prof.edge_domain.clone(),
                             edge_addr,

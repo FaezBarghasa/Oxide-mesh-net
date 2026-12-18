@@ -135,6 +135,9 @@ enum Commands {
         /// Close an active local SSH tunnel bound to `LOCAL_PORT`
         #[arg(long, value_name = "LOCAL_PORT")]
         close: Option<u16>,
+        /// Launch interactive `ssh` client over the forwarded port and close tunnel on exit
+        #[arg(long, default_value_t = false)]
+        exec: bool,
         /// Optional command to execute remotely
         #[arg(trailing_var_arg = true)]
         command: Vec<String>,
@@ -527,6 +530,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             port,
             forward,
             close,
+            exec,
             command,
         } => {
             if let Some(local_port) = close {
@@ -547,9 +551,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else if !command.is_empty() {
                 let res = client.ssh_exec(target, command.join(" ")).await?;
                 print!("{res}");
-            } else if port != 22 {
+            } else if port != 22 || exec {
                 let res = client.ssh_tunnel(target, 0, port).await?;
                 println!("{res}");
+                if exec
+                    && let Some(bound_port) = res
+                        .split("127.0.0.1:")
+                        .nth(1)
+                        .and_then(|s| s.split_whitespace().next())
+                        .and_then(|p| p.parse::<u16>().ok())
+                {
+                    let _ = std::process::Command::new("ssh")
+                        .args(["-p", &bound_port.to_string(), "127.0.0.1"])
+                        .status();
+                    let _ = client.ssh_tunnel_close(bound_port).await;
+                }
             } else {
                 let res = client.ssh_start(target).await?;
                 println!("{res}");
