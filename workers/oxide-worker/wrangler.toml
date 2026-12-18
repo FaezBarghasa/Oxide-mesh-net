@@ -1,0 +1,15 @@
+name = "oxide-worker"
+main = "build/worker/shim.mjs"
+compatibility_date = "2026-12-01"
+
+[build]
+command = "cargo install -q worker-build && worker-build --release"
+
+[durable_objects]
+bindings = [
+  { name = "MESH_HUB", class_name = "MeshHub" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["MeshHub"]

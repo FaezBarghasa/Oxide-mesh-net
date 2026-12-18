@@ -610,6 +610,52 @@ impl DaemonEngine {
             }
         }
 
+        // Spawn CDN Edge WSS Bridge (Cloudflare Free / Iranian CDN Clean-IP Relay) if enabled
+        if engine.config.transport.cdn_bridge.enabled
+            && !engine.config.transport.cdn_bridge.edge_domain.is_empty()
+        {
+            let cdn_cfg_prof = &engine.config.transport.cdn_bridge;
+            let edge_addr: std::net::SocketAddr = cdn_cfg_prof
+                .edge_addr
+                .as_deref()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or_else(|| {
+                    std::net::SocketAddr::from(([127, 0, 0, 1], cdn_cfg_prof.port))
+                });
+            let edge_cfg = oxide_transport::CdnEdgeConfig {
+                edge_domain: cdn_cfg_prof.edge_domain.clone(),
+                edge_addr,
+                port: cdn_cfg_prof.port,
+                ws_path: cdn_cfg_prof.ws_path.clone(),
+                custom_host_header: cdn_cfg_prof.custom_host_header.clone(),
+                use_tls: cdn_cfg_prof.use_tls,
+                sni_split_offset: if engine.config.transport.fragmentation.enabled {
+                    Some(engine.config.transport.fragmentation.sni_split_offset)
+                } else {
+                    Some(3)
+                },
+                split_delay_ms: engine.config.transport.fragmentation.split_delay_ms,
+                keepalive_interval: std::time::Duration::from_secs(15),
+            };
+            let cdn_client = Arc::new(oxide_transport::CdnEdgeTunnelClient::new(
+                edge_cfg,
+                engine.config.node_id,
+            ));
+            let (_out_tx, out_rx) = tokio::sync::mpsc::channel(256);
+            let (in_tx, mut in_rx) = tokio::sync::mpsc::channel(256);
+            let cdn_run = cdn_client.clone();
+            tokio::spawn(async move {
+                cdn_run.start_streaming(out_rx, in_tx).await;
+            });
+            tokio::spawn(async move {
+                while let Some((_from, _pkt)) = in_rx.recv().await {}
+            });
+            info!(
+                "CDN Edge WSS Bridge started for '{}' (provider={})",
+                cdn_cfg_prof.edge_domain, cdn_cfg_prof.cdn_provider
+            );
+        }
+
         // Spawn DNS watchdog background task
         if let Some(ref watchdog) = engine.dns_watchdog {
             let wd = watchdog.clone();

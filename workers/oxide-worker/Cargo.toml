@@ -1,0 +1,13 @@
+[package]
+name = "oxide-worker"
+version = "1.0.0"
+edition = "2024"
+description = "Serverless Cloudflare Worker + Durable Object Hibernating WS Relay & Rendezvous for Oxide-Mesh-Net"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+worker = "0.5"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

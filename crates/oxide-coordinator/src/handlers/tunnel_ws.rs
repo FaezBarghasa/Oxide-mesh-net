@@ -47,9 +47,15 @@ pub async fn ws_telemetry_tunnel(
     let (response, mut session, mut msg_stream) = actix_ws::handle(&req, body)?;
     let peer_node_id = req
         .headers()
-        .get("X-Oxide-Node-Id")
+        .get("X-Oxide-Auth")
         .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.parse::<NodeId>().ok());
+        .and_then(|h| oxide_transport::cdn_bridge::CdnEdgeTunnelClient::verify_ws_auth(h, 60))
+        .or_else(|| {
+            req.headers()
+                .get("X-Oxide-Node-Id")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<NodeId>().ok())
+        });
 
     debug!(
         "WSS Telemetry reverse-tunnel established from {} (node={:?})",

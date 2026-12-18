@@ -45,7 +45,7 @@ impl Default for CdnEdgeConfig {
             edge_domain: "relay.oxide.mesh.ir".to_string(),
             edge_addr: "127.0.0.1:443".parse().unwrap(),
             port: 443,
-            ws_path: "/ws/v1/relay".to_string(),
+            ws_path: "/ws/v1/telemetry".to_string(),
             custom_host_header: None,
             use_tls: true,
             sni_split_offset: Some(3),
@@ -61,6 +61,7 @@ pub struct FragmentedTcpStream<S> {
     split_offset: Option<usize>,
     split_delay: Duration,
     first_write_done: bool,
+    pending_sleep: Option<Pin<Box<tokio::time::Sleep>>>,
 }
 
 impl<S> FragmentedTcpStream<S> {
@@ -70,6 +71,7 @@ impl<S> FragmentedTcpStream<S> {
             split_offset,
             split_delay,
             first_write_done: false,
+            pending_sleep: None,
         }
     }
 }
@@ -90,6 +92,12 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for FragmentedTcpStream<S> {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
+        if let Some(sleep) = self.pending_sleep.as_mut() {
+            match sleep.as_mut().poll(cx) {
+                Poll::Ready(()) => self.pending_sleep = None,
+                Poll::Pending => return Poll::Pending,
+            }
+        }
         if !self.first_write_done
             && let Some(offset) = self.split_offset
             && offset > 0
@@ -99,7 +107,10 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for FragmentedTcpStream<S> {
                 Poll::Ready(Ok(n)) => {
                     self.first_write_done = true;
                     if !self.split_delay.is_zero() {
-                        std::thread::sleep(self.split_delay.min(Duration::from_millis(20)));
+                        let delay = self.split_delay.min(Duration::from_millis(50));
+                        let mut sleep = Box::pin(tokio::time::sleep(delay));
+                        let _ = sleep.as_mut().poll(cx);
+                        self.pending_sleep = Some(sleep);
                     }
                     return Poll::Ready(Ok(n));
                 }
@@ -190,8 +201,10 @@ impl CdnEdgeTunnelClient {
         Some((target_node, packet, 24 + payload_len))
     }
 
-    fn build_tls_connector() -> TlsConnector {
-        let root_store = rustls::RootCertStore::empty();
+    /// Build a TLS 1.3 connector loaded with Mozilla/WebPKI root CAs (Cloudflare & Iranian CDNs).
+    pub fn build_tls_connector() -> TlsConnector {
+        let root_store =
+            rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let cfg = rustls::ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
@@ -199,6 +212,45 @@ impl CdnEdgeTunnelClient {
             .with_root_certificates(root_store)
             .with_no_client_auth();
         TlsConnector::from(Arc::new(cfg))
+    }
+
+    /// Create a signed `X-Oxide-Auth` header value: `<node_id>.<unix_ts>.<ed25519_pub_hex>.<sig_hex>`.
+    pub fn sign_ws_auth(node_id: NodeId, signing_key: &ed25519_dalek::SigningKey) -> String {
+        use ed25519_dalek::Signer;
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let msg = format!("{node_id}.{ts}");
+        let sig = signing_key.sign(msg.as_bytes());
+        let pub_hex = hex::encode(signing_key.verifying_key().to_bytes());
+        let sig_hex = hex::encode(sig.to_bytes());
+        format!("{node_id}.{ts}.{pub_hex}.{sig_hex}")
+    }
+
+    /// Verify `X-Oxide-Auth` header within a `max_skew_secs` window.
+    pub fn verify_ws_auth(header: &str, max_skew_secs: u64) -> Option<NodeId> {
+        use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+        let parts: Vec<&str> = header.split('.').collect();
+        if parts.len() != 4 {
+            return None;
+        }
+        let node_id: NodeId = parts[0].parse().ok()?;
+        let ts: u64 = parts[1].parse().ok()?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        if now.abs_diff(ts) > max_skew_secs {
+            return None;
+        }
+        let pub_bytes: [u8; 32] = hex::decode(parts[2]).ok()?.try_into().ok()?;
+        let sig_bytes: [u8; 64] = hex::decode(parts[3]).ok()?.try_into().ok()?;
+        let vk = VerifyingKey::from_bytes(&pub_bytes).ok()?;
+        let sig = Signature::from_bytes(&sig_bytes);
+        let msg = format!("{node_id}.{ts}");
+        vk.verify(msg.as_bytes(), &sig).ok()?;
+        Some(node_id)
     }
 
     /// Connect and initiate bidirectional RFC 6455 WebSocket streaming over TLS/TCP
@@ -375,7 +427,7 @@ mod tests {
         );
         assert_eq!(
             client.build_ws_uri(),
-            "wss://edge.parspack.com:443/ws/v1/relay"
+            "wss://edge.parspack.com:443/ws/v1/telemetry"
         );
     }
 

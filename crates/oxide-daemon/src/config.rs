@@ -160,6 +160,8 @@ pub struct CdnBridgeProfileConfig {
     pub enabled: bool,
     pub cdn_provider: String,
     pub edge_domain: String,
+    pub edge_addr: Option<String>,
+    pub custom_host_header: Option<String>,
     pub ws_path: String,
     pub use_tls: bool,
     pub port: u16,
@@ -169,9 +171,11 @@ impl Default for CdnBridgeProfileConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            cdn_provider: "arvancloud".into(),
+            cdn_provider: "cloudflare".into(),
             edge_domain: String::new(),
-            ws_path: "/ws/v1/relay".into(),
+            edge_addr: None,
+            custom_host_header: None,
+            ws_path: "/ws/v1/telemetry".into(),
             use_tls: true,
             port: 443,
         }

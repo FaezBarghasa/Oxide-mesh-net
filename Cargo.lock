@@ -6303,7 +6303,9 @@ dependencies = [
  "criterion",
  "crossbeam",
  "dashmap",
+ "ed25519-dalek 3.0.0",
  "futures-util",
+ "hex",
  "oxide-core",
  "oxide-crypto",
  "oxide-protocol",
@@ -6315,11 +6317,11 @@ dependencies = [
  "rustls",
  "smallvec",
  "thiserror 2.0.21",
- "time",
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite 0.30.0",
  "tracing",
+ "webpki-roots 1.0.9",
 ]
 
 [[package]]
