@@ -56,8 +56,10 @@ fn congestion_control_bbr_cubic_newreno_configure_cleanly() {
         let mut quinn_transport = QuinnTransportConfig::default();
         cc.configure(&mut quinn_transport);
 
-        let mut cfg = TransportConfig::default();
-        cfg.congestion_control = cc;
+        let cfg = TransportConfig {
+            congestion_control: cc,
+            ..Default::default()
+        };
         let client_cfg = make_client_config(&cfg);
         assert!(client_cfg.is_ok(), "make_client_config failed for {:?}", cc);
     }

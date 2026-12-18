@@ -518,9 +518,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         } => {
             if let Some(spec) = forward {
                 let Some((l_str, r_str)) = spec.split_once(':') else {
-                    return Err(anyhow::anyhow!(
-                        "Invalid -L format '{spec}', expected LOCAL_PORT:REMOTE_PORT"
-                    ));
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        format!("Invalid -L format '{spec}', expected LOCAL_PORT:REMOTE_PORT"),
+                    )
+                    .into());
                 };
                 let local_port: u16 = l_str.parse()?;
                 let remote_port: u16 = r_str.parse()?;
