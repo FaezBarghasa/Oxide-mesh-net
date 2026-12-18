@@ -147,6 +147,25 @@ enum Commands {
         /// Optional peer target (if omitted, pings local daemon IPC)
         target: Option<String>,
     },
+
+    /// Generate a serverless P2P/Worker invite token (`oxinv1_...`)
+    Invite {
+        /// Public or reflexive endpoint (e.g. 203.0.113.10:51820)
+        #[arg(long, default_value = "127.0.0.1:51820")]
+        endpoint: String,
+        /// Optional Cloudflare Worker / Iranian CDN WSS URL
+        #[arg(long)]
+        worker_url: Option<String>,
+        /// Mesh name
+        #[arg(long, default_value = "serverless")]
+        mesh: String,
+    },
+
+    /// Decode and bootstrap from a serverless invite token (`oxinv1_...`)
+    Join {
+        /// Invite token (`oxinv1_...`)
+        token: String,
+    },
 }
 
 #[derive(ClapArgs, Debug)]

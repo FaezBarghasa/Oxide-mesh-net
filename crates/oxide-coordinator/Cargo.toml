@@ -33,6 +33,7 @@ jsonwebtoken = "11.1.0"
 async-trait = { workspace = true }
 dashmap = { workspace = true }
 arc-swap = { workspace = true }
+ed25519-dalek = { workspace = true }
 time = { workspace = true }
 uuid = { workspace = true, features = ["v4", "v7", "serde", "fast-rng"] }
 cfg-if = { workspace = true }
