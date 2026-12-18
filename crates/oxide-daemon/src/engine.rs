@@ -1030,7 +1030,8 @@ impl IpcHandler for DaemonEngine {
                                 let h = handle.clone();
                                 let r_addr = remote_addr.clone();
                                 tokio::spawn(async move {
-                                    if let Ok((mut send, mut recv)) = h.open_bi_stream(peer_id).await
+                                    if let Ok((mut send, mut recv)) =
+                                        h.open_bi_stream(peer_id).await
                                     {
                                         let addr_bytes = r_addr.as_bytes();
                                         let len = (addr_bytes.len().min(u16::MAX as usize)) as u16;

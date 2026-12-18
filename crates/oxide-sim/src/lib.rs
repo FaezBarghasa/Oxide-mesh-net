@@ -452,6 +452,9 @@ mod tests {
 
         // Under 30% synthetic packet drop, ~110..170 of 200 packets arrive without stalling.
         assert_eq!(delivered, received);
-        assert!(received > 100 && received < 180, "unexpected received={received}");
+        assert!(
+            received > 100 && received < 180,
+            "unexpected received={received}"
+        );
     }
 }
