@@ -73,9 +73,10 @@ pub fn encode_h2_packet_padded(pkt: &WirePacket, max_padding: u16) -> Bytes {
     } else {
         0
     };
-    let mut out = BytesMut::with_capacity(6 + raw.len() + pad_len);
+    let mut out = BytesMut::with_capacity(8 + raw.len() + pad_len);
     out.put_u32(raw.len() as u32);
     out.put_u16(pad_len as u16);
+    out.put_u16(0); // keeps 8-byte alignment for zero-copy PacketHeader::ref_from_bytes
     out.extend_from_slice(&raw);
     if pad_len > 0 {
         out.put_bytes(0x20, pad_len); // ASCII space padding mimics JSON/NDJSON whitespace
@@ -90,17 +91,17 @@ pub fn encode_h2_packet(pkt: &WirePacket) -> Bytes {
 
 pub fn drain_h2_packets(buf: &mut BytesMut) -> Vec<WirePacket> {
     let mut out = Vec::new();
-    while buf.len() >= 6 {
+    while buf.len() >= 8 {
         let len = u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
         let pad_len = u16::from_be_bytes([buf[4], buf[5]]) as usize;
         if len > 65536 || pad_len > 2048 {
             buf.clear();
             break;
         }
-        if buf.len() < 6 + len + pad_len {
+        if buf.len() < 8 + len + pad_len {
             break;
         }
-        let _ = buf.split_to(6);
+        let _ = buf.split_to(8);
         let frame = buf.split_to(len);
         if pad_len > 0 {
             let _ = buf.split_to(pad_len);
@@ -155,7 +156,7 @@ impl H2TunnelBridge {
             .max_concurrent_streams(1000)
             .max_header_list_size(262_144);
 
-        let (mut client, h2_conn) = h2_builder
+        let (client, h2_conn) = h2_builder
             .handshake(io)
             .await
             .map_err(|e| io::Error::other(format!("h2 handshake failed: {e}")))?;
@@ -189,6 +190,11 @@ impl H2TunnelBridge {
             .header("sec-fetch-dest", "empty")
             .body(())
             .map_err(|e| io::Error::other(e.to_string()))?;
+
+        let mut client = client
+            .ready()
+            .await
+            .map_err(|e| io::Error::other(format!("h2 client ready failed: {e}")))?;
 
         let (resp_fut, mut send_stream) = client
             .send_request(req, false)
