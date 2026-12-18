@@ -47,6 +47,7 @@ pub struct DaemonEngine {
     funnel_service: Arc<tokio::sync::Mutex<crate::services::FunnelService>>,
     packet_arena: Arc<PacketArena>,
     transport_handle: Arc<ArcSwap<Option<TransportHandle>>>,
+    h2_fallback_tx: Arc<ArcSwap<Option<tokio::sync::mpsc::Sender<oxide_protocol::WirePacket>>>>,
     ssh_tunnels:
         Arc<tokio::sync::Mutex<std::collections::HashMap<u16, tokio::sync::oneshot::Sender<()>>>>,
     start_time: Instant,
@@ -133,6 +134,7 @@ impl DaemonEngine {
             funnel_service,
             packet_arena,
             transport_handle: Arc::new(ArcSwap::from_pointee(None)),
+            h2_fallback_tx: Arc::new(ArcSwap::from_pointee(None)),
             ssh_tunnels: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
             start_time,
         }
@@ -606,10 +608,14 @@ impl DaemonEngine {
                                             seq,
                                             bytes::Bytes::copy_from_slice(pkt_slice),
                                         ) {
-                                            let _ = handle.send_datagram_adaptive(
-                                                route.node_id,
-                                                bytes::Bytes::from(wire_pkt.to_bytes()),
-                                            );
+                                            if let Some(h2_tx) = eng.h2_fallback_tx.load().as_ref() {
+                                                let _ = h2_tx.try_send(wire_pkt);
+                                            } else {
+                                                let _ = handle.send_datagram_adaptive(
+                                                    route.node_id,
+                                                    bytes::Bytes::from(wire_pkt.to_bytes()),
+                                                );
+                                            }
                                         }
                                     }
                                 }
@@ -742,6 +748,95 @@ impl DaemonEngine {
             }
         });
 
+        // Spawn 1s Link-Health & Failover Supervisor (feeds QUIC loss -> CircuitBreaker -> H2TunnelBridge)
+        {
+            let eng = engine.clone();
+            tokio::spawn(async move {
+                let mut prev_sent = 0u64;
+                let mut prev_lost = 0u64;
+                let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
+                loop {
+                    interval.tick().await;
+                    let Some(handle) = eng.transport_handle_fast() else {
+                        continue;
+                    };
+                    let (sent, lost) = handle.path_packet_counters();
+                    let sent_delta = sent.saturating_sub(prev_sent);
+                    let lost_delta = lost.saturating_sub(prev_lost);
+                    prev_sent = sent;
+                    prev_lost = lost;
+                    if sent_delta == 0 {
+                        continue;
+                    }
+                    let now = std::time::Instant::now();
+                    let status = {
+                        let mut cb = eng.circuit_breaker.lock().await;
+                        let delivered = sent_delta.saturating_sub(lost_delta).min(50);
+                        let dropped = lost_delta.min(50);
+                        for _ in 0..delivered {
+                            cb.record_sample(true, now);
+                        }
+                        for _ in 0..dropped {
+                            cb.record_sample(false, now);
+                        }
+                        cb.status()
+                    };
+                    if status == oxide_transport::circuit_breaker::CircuitStatus::FallbackH2
+                        && eng.h2_fallback_tx.load().is_none()
+                        && let Some(ref cdn_prof) = eng.config.transport.cdn_fallback
+                        && let Ok(edge_addr) = format!(
+                            "{}:{}",
+                            cdn_prof.edge_ip.as_deref().unwrap_or(&cdn_prof.edge_domain),
+                            cdn_prof.port
+                        )
+                        .parse()
+                    {
+                        let h2_cfg = oxide_transport::h2_fallback::H2FallbackConfig {
+                            edge_domain: cdn_prof.edge_domain.clone(),
+                            edge_addr,
+                            use_tls: cdn_prof.use_tls,
+                            sni_split_offset: if eng.config.transport.fragmentation.enabled {
+                                Some(eng.config.transport.fragmentation.sni_split_offset)
+                            } else {
+                                Some(3)
+                            },
+                            split_delay_ms: eng.config.transport.fragmentation.split_delay_ms,
+                            ..Default::default()
+                        };
+                        if let Ok(mut bridge) =
+                            oxide_transport::h2_fallback::H2TunnelBridge::connect(h2_cfg).await
+                        {
+                            let (tx, mut rx) = tokio::sync::mpsc::channel(256);
+                            eng.h2_fallback_tx.store(Arc::new(Some(tx)));
+                            let fb_slot = eng.h2_fallback_tx.clone();
+                            tokio::spawn(async move {
+                                loop {
+                                    tokio::select! {
+                                        Some(pkt) = rx.recv() => {
+                                            if bridge.send_packet(pkt).await.is_err() {
+                                                break;
+                                            }
+                                        }
+                                        pkt_opt = bridge.recv_packet() => {
+                                            if pkt_opt.is_none() {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                fb_slot.store(Arc::new(None));
+                            });
+                            info!("Browser-mimicking HTTP/2 (h2) fallback tunnel activated");
+                        }
+                    } else if status == oxide_transport::circuit_breaker::CircuitStatus::PrimaryUdp
+                        && eng.h2_fallback_tx.load().is_some()
+                    {
+                        eng.h2_fallback_tx.store(Arc::new(None));
+                    }
+                }
+            });
+        }
+
         info!("Oxide Daemon data plane initialized successfully");
         Ok(())
     }
@@ -773,10 +868,13 @@ impl IpcHandler for DaemonEngine {
             IpcRequest::Status => {
                 let pmtu = self.confirmed_pmtu.load(Ordering::Relaxed);
                 let cb_state = format!("{:?}", self.circuit_breaker.lock().await.status());
-                let active_peers = self
+                let (active_peers, fec_active) = self
                     .transport_handle_fast()
-                    .map(|h| h.active_peers_snapshot().len())
-                    .unwrap_or(0);
+                    .map(|h| {
+                        let (_, lost) = h.path_packet_counters();
+                        (h.active_peers_snapshot().len(), lost > 0)
+                    })
+                    .unwrap_or((0, false));
                 let now_secs = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
@@ -798,6 +896,8 @@ impl IpcHandler for DaemonEngine {
                     uptime_secs: self.start_time.elapsed().as_secs(),
                     overlay_ipv4: self.config.overlay_ipv4.to_string(),
                     overlay_ipv6: self.config.overlay_ipv6.to_string(),
+                    kex_group: "X25519MLKEM768".to_string(),
+                    fec_active,
                 };
                 IpcResponse::Status(status)
             }

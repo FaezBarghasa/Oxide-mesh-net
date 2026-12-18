@@ -97,6 +97,8 @@ pub struct DaemonStatusDto {
     pub uptime_secs: u64,
     pub overlay_ipv4: String,
     pub overlay_ipv6: String,
+    pub kex_group: String,
+    pub fec_active: bool,
 }
 
 /// NAT traversal & netcheck diagnostic DTO

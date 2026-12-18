@@ -816,6 +816,18 @@ impl TransportHandle {
         }
     }
 
+    /// Snapshot total QUIC path `(sent_packets, lost_packets)` across all active peers.
+    pub fn path_packet_counters(&self) -> (u64, u64) {
+        let table = self.datapath.load();
+        table.values().fold((0u64, 0u64), |(sent, lost), p| {
+            let st = p.connection.stats().path;
+            (
+                sent.saturating_add(st.sent_packets),
+                lost.saturating_add(st.lost_packets),
+            )
+        })
+    }
+
     /// Snapshot active peer datapath telemetry without blocking the hot path.
     pub fn active_peers_snapshot(&self) -> Vec<(NodeId, SocketAddr, u16, u64, u64)> {
         use std::sync::atomic::Ordering;

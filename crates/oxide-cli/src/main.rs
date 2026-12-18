@@ -325,6 +325,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!("  Configured MTU:         {} bytes", status.mtu);
                 println!("  Confirmed DPLPMTUD PMTU:{} bytes", status.confirmed_pmtu);
                 println!("  Circuit Breaker State:  {}", status.circuit_breaker_state);
+                println!("  PQC Key Exchange:       {}", status.kex_group);
+                println!(
+                    "  Adaptive XOR FEC:       {}",
+                    if status.fec_active {
+                        "Active (OFEC K=4)"
+                    } else {
+                        "Standby (0% loss)"
+                    }
+                );
                 println!("  Port Hopping Epoch:     #{}", status.port_hopping_epoch);
                 println!("  Active Transport Port:  UDP/{}", status.current_port);
                 println!(
