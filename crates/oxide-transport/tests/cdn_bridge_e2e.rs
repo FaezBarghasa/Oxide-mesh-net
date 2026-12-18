@@ -19,7 +19,10 @@ fn test_ws_auth_header_sign_and_verify() {
     let sk = SigningKey::generate(&mut rng);
     let node_id = NodeId::new();
     let header = CdnEdgeTunnelClient::sign_ws_auth(node_id, &sk);
-    assert_eq!(CdnEdgeTunnelClient::verify_ws_auth(&header, 60), Some(node_id));
+    assert_eq!(
+        CdnEdgeTunnelClient::verify_ws_auth(&header, 60),
+        Some(node_id)
+    );
 
     let tampered = format!("{header}ff");
     assert_eq!(CdnEdgeTunnelClient::verify_ws_auth(&tampered, 60), None);

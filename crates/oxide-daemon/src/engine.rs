@@ -619,9 +619,7 @@ impl DaemonEngine {
                 .edge_addr
                 .as_deref()
                 .and_then(|s| s.parse().ok())
-                .unwrap_or_else(|| {
-                    std::net::SocketAddr::from(([127, 0, 0, 1], cdn_cfg_prof.port))
-                });
+                .unwrap_or_else(|| std::net::SocketAddr::from(([127, 0, 0, 1], cdn_cfg_prof.port)));
             let edge_cfg = oxide_transport::CdnEdgeConfig {
                 edge_domain: cdn_cfg_prof.edge_domain.clone(),
                 edge_addr,
@@ -647,9 +645,7 @@ impl DaemonEngine {
             tokio::spawn(async move {
                 cdn_run.start_streaming(out_rx, in_tx).await;
             });
-            tokio::spawn(async move {
-                while let Some((_from, _pkt)) = in_rx.recv().await {}
-            });
+            tokio::spawn(async move { while let Some((_from, _pkt)) = in_rx.recv().await {} });
             info!(
                 "CDN Edge WSS Bridge started for '{}' (provider={})",
                 cdn_cfg_prof.edge_domain, cdn_cfg_prof.cdn_provider

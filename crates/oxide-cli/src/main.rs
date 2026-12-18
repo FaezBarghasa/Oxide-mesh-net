@@ -551,6 +551,41 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 eprintln!("Daemon returned unexpected ping response");
             }
         }
+        Commands::Invite {
+            endpoint,
+            worker_url,
+            mesh,
+        } => {
+            let status = client.status().await?;
+            let node_id = status
+                .node_id
+                .parse()
+                .unwrap_or_else(|_| oxide_core::NodeId::new());
+            let ep = endpoint
+                .parse()
+                .unwrap_or_else(|_| std::net::SocketAddr::from(([127, 0, 0, 1], 51820)));
+            let inv = oxide_transport::gossip::MeshInviteToken {
+                bootstrap_node: node_id,
+                bootstrap_endpoint: ep,
+                worker_wss_url: worker_url,
+                mesh_name: mesh,
+            };
+            println!("{}", inv.encode());
+        }
+        Commands::Join { token } => {
+            let Some(inv) = oxide_transport::gossip::MeshInviteToken::decode(&token) else {
+                return Err("Invalid oxinv1_ invite token".into());
+            };
+            println!(
+                "Joining serverless mesh '{}' via bootstrap node {} ({})",
+                inv.mesh_name, inv.bootstrap_node, inv.bootstrap_endpoint
+            );
+            if let Some(wss) = inv.worker_wss_url {
+                println!("Serverless Worker/CDN WSS relay: {wss}");
+            }
+            let res = client.up(None).await?;
+            println!("{res}");
+        }
     }
 
     Ok(())
