@@ -569,7 +569,7 @@ impl DaemonEngine {
                                             seq,
                                             bytes::Bytes::copy_from_slice(pkt_slice),
                                         ) {
-                                            let _ = handle.send_datagram_fast(
+                                            let _ = handle.send_datagram_adaptive(
                                                 route.node_id,
                                                 bytes::Bytes::from(wire_pkt.to_bytes()),
                                             );

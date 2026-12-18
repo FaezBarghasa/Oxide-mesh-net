@@ -58,6 +58,7 @@ pub struct PeerDatapath {
     pub connection: Connection,
     pub remote_endpoint: SocketAddr,
     pub counters: PeerAtomicCounters,
+    pub fec_encoder: std::sync::Mutex<crate::fec::XorFecEncoder>,
 }
 
 pub type BiStreamSender = mpsc::UnboundedSender<(NodeId, SendStream, RecvStream)>;
@@ -183,6 +184,9 @@ impl TransportEngine {
                 connection,
                 remote_endpoint,
                 counters: PeerAtomicCounters::new(1420),
+                fec_encoder: std::sync::Mutex::new(crate::fec::XorFecEncoder::new(
+                    crate::fec::FEC_BLOCK_SIZE as u8,
+                )),
             }),
         );
         datapath.store(Arc::new(next));
@@ -510,6 +514,7 @@ impl TransportEngine {
         event_tx: broadcast::Sender<TransportEvent>,
         node_id: NodeId,
     ) {
+        let mut fec_decoder = crate::fec::XorFecDecoder::new();
         loop {
             let conn = {
                 let conns = connections.read().await;
@@ -522,7 +527,30 @@ impl TransportEngine {
 
             match connection.read_datagram().await {
                 Ok(bytes) => {
-                    if let Ok(packet) = WirePacket::from_bytes(&bytes) {
+                    let mut decoded_any = false;
+                    if bytes.starts_with(&crate::fec::FEC_MAGIC) {
+                        fec_decoder.insert_bytes(&bytes, |payload| {
+                            if let Ok(packet) = WirePacket::from_bytes(payload) {
+                                decoded_any = true;
+                                event_tx
+                                    .send(TransportEvent::DatagramReceived {
+                                        from: node_id,
+                                        packet,
+                                    })
+                                    .ok();
+                            }
+                        });
+                    } else if let Ok(packet) = WirePacket::from_bytes(&bytes) {
+                        decoded_any = true;
+                        event_tx
+                            .send(TransportEvent::DatagramReceived {
+                                from: node_id,
+                                packet,
+                            })
+                            .ok();
+                    }
+
+                    if decoded_any {
                         {
                             let mut s = stats.write().await;
                             s.datagrams_received += 1;
@@ -535,13 +563,6 @@ impl TransportEngine {
                             state.stats.bytes_received += bytes.len() as u64;
                             state.last_activity = Instant::now();
                         }
-
-                        event_tx
-                            .send(TransportEvent::DatagramReceived {
-                                from: node_id,
-                                packet,
-                            })
-                            .ok();
                     }
                 }
                 Err(quinn::ConnectionError::ApplicationClosed { .. }) => {
@@ -744,6 +765,55 @@ impl TransportHandle {
         peer.connection.send_datagram(raw_frame)?;
         peer.counters.record_tx(len);
         Ok(())
+    }
+
+    /// Zero-alloc XOR FEC (`OFEC`, `K=4`) datagram send for lossy paths.
+    pub fn send_datagram_fec(&self, node_id: NodeId, raw_frame: &[u8]) -> Result<()> {
+        use crate::fec::{FEC_HEADER_LEN, MAX_FEC_PAYLOAD};
+        if raw_frame.len() > MAX_FEC_PAYLOAD {
+            return self.send_datagram_fast(node_id, Bytes::copy_from_slice(raw_frame));
+        }
+        let table = self.datapath.load();
+        let peer = table.get(&node_id).ok_or(TransportError::NotConnected)?;
+        let mut d_buf = [0u8; FEC_HEADER_LEN + MAX_FEC_PAYLOAD];
+        let mut p_buf = [0u8; FEC_HEADER_LEN + MAX_FEC_PAYLOAD];
+        let encoded = {
+            let mut enc = peer
+                .fec_encoder
+                .lock()
+                .map_err(|_| TransportError::Config("FEC encoder mutex poisoned".into()))?;
+            enc.encode_into(raw_frame, &mut d_buf, &mut p_buf)
+        };
+        if let Some((d_len, p_len_opt)) = encoded {
+            peer.connection
+                .send_datagram(Bytes::copy_from_slice(&d_buf[..d_len]))?;
+            peer.counters.record_tx(d_len as u64);
+            if let Some(p_len) = p_len_opt {
+                peer.connection
+                    .send_datagram(Bytes::copy_from_slice(&p_buf[..p_len]))?;
+                peer.counters.record_tx(p_len as u64);
+            }
+            Ok(())
+        } else {
+            self.send_datagram_fast(node_id, Bytes::copy_from_slice(raw_frame))
+        }
+    }
+
+    /// Adaptive datagram send: automatically enables XOR FEC when QUIC observes path packet loss.
+    #[inline]
+    pub fn send_datagram_adaptive(&self, node_id: NodeId, raw_frame: Bytes) -> Result<()> {
+        let has_loss = {
+            let table = self.datapath.load();
+            table
+                .get(&node_id)
+                .map(|p| p.connection.stats().path.lost_packets > 0)
+                .unwrap_or(false)
+        };
+        if has_loss {
+            self.send_datagram_fec(node_id, &raw_frame)
+        } else {
+            self.send_datagram_fast(node_id, raw_frame)
+        }
     }
 
     /// Snapshot active peer datapath telemetry without blocking the hot path.
