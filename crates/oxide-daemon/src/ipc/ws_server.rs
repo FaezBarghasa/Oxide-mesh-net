@@ -231,6 +231,7 @@ pub struct WsDaemonState {
     pub pps_in: AtomicU64,
     pub pps_out: AtomicU64,
     pub delta_tx: broadcast::Sender<WsServerFrame>,
+    pub webrtc_tx: RwLock<Option<tokio::sync::mpsc::UnboundedSender<(String, String, String)>>>,
 }
 
 impl WsDaemonState {
@@ -317,6 +318,7 @@ impl WsDaemonState {
             pps_in: AtomicU64::new(0),
             pps_out: AtomicU64::new(0),
             delta_tx,
+            webrtc_tx: RwLock::new(None),
         })
     }
 
@@ -565,17 +567,28 @@ impl WsDaemonState {
                 kind,
                 payload,
             } => {
-                let _ = self.delta_tx.send(WsServerFrame::WebRtcSignal {
-                    from_peer: peer_id.clone(),
-                    kind: kind.clone(),
-                    payload,
-                });
-                ControlAck {
-                    ok: true,
-                    message: format!("WebRTC {kind} dispatched to {peer_id} over /oxide/webrtc/1"),
-                    dns_resolution: None,
-                    verified_merkle_seq: None,
-                    pty_output: None,
+                if let Some(tx) = self.webrtc_tx.read().await.as_ref()
+                    && tx.send((peer_id.clone(), kind.clone(), payload)).is_ok()
+                {
+                    ControlAck {
+                        ok: true,
+                        message: format!(
+                            "WebRTC {kind} dispatched to {peer_id} over QUIC /oxide/webrtc/1"
+                        ),
+                        dns_resolution: None,
+                        verified_merkle_seq: None,
+                        pty_output: None,
+                    }
+                } else {
+                    ControlAck {
+                        ok: false,
+                        message: format!(
+                            "Transport offline: unable to dispatch WebRTC {kind} to {peer_id}"
+                        ),
+                        dns_resolution: None,
+                        verified_merkle_seq: None,
+                        pty_output: None,
+                    }
                 }
             }
         }

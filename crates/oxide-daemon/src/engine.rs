@@ -463,6 +463,40 @@ impl DaemonEngine {
             engine.config.node_id, engine.config.tun_name
         );
 
+        // Spawn QUIC /oxide/webrtc/1 outbound signaling dispatcher
+        {
+            let (webrtc_tx, mut webrtc_rx) =
+                tokio::sync::mpsc::unbounded_channel::<(String, String, String)>();
+            *engine.ws_state.webrtc_tx.write().await = Some(webrtc_tx);
+            let eng = engine.clone();
+            tokio::spawn(async move {
+                while let Some((peer_str, kind, payload)) = webrtc_rx.recv().await {
+                    let Some(handle) = eng.transport_handle_fast() else {
+                        continue;
+                    };
+                    let Ok(peer_id) = peer_str.parse::<NodeId>() else {
+                        warn!("WebRTC signal target '{peer_str}' is not a valid NodeId");
+                        continue;
+                    };
+                    if let Ok((mut send, mut recv)) = handle.open_bi_stream(peer_id).await {
+                        let kbytes = kind.as_bytes();
+                        let pbytes = payload.as_bytes();
+                        let klen = (kbytes.len().min(256)) as u16;
+                        let plen = (pbytes.len().min(u16::MAX as usize)) as u16;
+                        if send.write_all(&[0x04]).await.is_ok()
+                            && send.write_all(&klen.to_be_bytes()).await.is_ok()
+                            && send.write_all(&kbytes[..klen as usize]).await.is_ok()
+                            && send.write_all(&plen.to_be_bytes()).await.is_ok()
+                            && send.write_all(&pbytes[..plen as usize]).await.is_ok()
+                        {
+                            let _ = send.finish();
+                            let _ = recv.read_to_end(256).await;
+                        }
+                    }
+                }
+            });
+        }
+
         // Start secure IPC server
         let mut ipc = SecureIpcServer::new(engine.config.socket_path.clone());
         if let Err(e) = ipc.bind() {

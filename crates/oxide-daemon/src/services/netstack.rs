@@ -1,5 +1,7 @@
 //! Rootless userspace SOCKS5 & HTTP CONNECT network proxy engine
 
+use arc_swap::ArcSwap;
+use oxide_acl::rules::{AclAction, AclEngine};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

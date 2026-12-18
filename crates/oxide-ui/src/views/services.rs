@@ -211,16 +211,56 @@ pub fn ServicesView(state: Signal<AppState>) -> Element {
                                 let tx = cmd_tx.clone();
                                 move |_| {
                                     let peer = webrtc_target_peer();
-                                    dispatch_command(&tx, ControlCommand::WebRtcSignal {
-                                        peer_id: peer.clone(),
-                                        kind: "screen-share-offer".to_string(),
-                                        payload: "{\"video\":\"vp8\",\"fec\":\"ofec-k4\",\"cc\":\"bbr\"}".to_string(),
-                                    });
-                                    state.write().push_toast(
-                                        "WebRTC Screen-Share",
-                                        format!("Dispatched screen-share offer to {peer}"),
-                                        ToastType::Info,
-                                    );
+                                    #[cfg(target_arch = "wasm32")]
+                                    {
+                                        let tx_wasm = tx.clone();
+                                        let peer_wasm = peer.clone();
+                                        let mut state_wasm = state;
+                                        wasm_bindgen_futures::spawn_local(async move {
+                                            use wasm_bindgen::JsCast;
+                                            let Some(win) = web_sys::window() else { return; };
+                                            let Ok(devices) = win.navigator().media_devices() else { return; };
+                                            let opts = web_sys::DisplayMediaStreamOptions::new();
+                                            let Ok(promise) = devices.get_display_media_with_constraints(&opts) else { return; };
+                                            let Ok(stream_val) = wasm_bindgen_futures::JsFuture::from(promise).await else { return; };
+                                            let Ok(stream) = stream_val.dyn_into::<web_sys::MediaStream>() else { return; };
+                                            let Ok(pc) = web_sys::RtcPeerConnection::new() else { return; };
+                                            for track in stream.get_tracks().iter() {
+                                                if let Ok(t) = track.dyn_into::<web_sys::MediaStreamTrack>() {
+                                                    let _ = pc.add_track_0(&t, &stream);
+                                                }
+                                            }
+                                            if let Ok(offer_js) = wasm_bindgen_futures::JsFuture::from(pc.create_offer()).await {
+                                                let sdp = js_sys::Reflect::get(&offer_js, &"sdp".into())
+                                                    .ok()
+                                                    .and_then(|v| v.as_string())
+                                                    .unwrap_or_default();
+                                                dispatch_command(&tx_wasm, ControlCommand::WebRtcSignal {
+                                                    peer_id: peer_wasm.clone(),
+                                                    kind: "screen-share-sdp-offer".to_string(),
+                                                    payload: sdp,
+                                                });
+                                                state_wasm.write().push_toast(
+                                                    "WebRTC Screen-Share",
+                                                    format!("Sent live SDP offer to {peer_wasm}"),
+                                                    ToastType::Info,
+                                                );
+                                            }
+                                        });
+                                    }
+                                    #[cfg(not(target_arch = "wasm32"))]
+                                    {
+                                        dispatch_command(&tx, ControlCommand::WebRtcSignal {
+                                            peer_id: peer.clone(),
+                                            kind: "screen-share-offer".to_string(),
+                                            payload: "{\"video\":\"vp8\",\"fec\":\"ofec-k4\",\"cc\":\"bbr\"}".to_string(),
+                                        });
+                                        state.write().push_toast(
+                                            "WebRTC Screen-Share",
+                                            format!("Dispatched screen-share offer to {peer}"),
+                                            ToastType::Info,
+                                        );
+                                    }
                                 }
                             },
                             "Offer Screen Share"
