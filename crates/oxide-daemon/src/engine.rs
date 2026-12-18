@@ -517,7 +517,7 @@ impl DaemonEngine {
 
         // Initialize and start QUIC TransportEngine if not already attached
         if engine.transport_handle_fast().is_none() {
-            let mut t_cfg = TransportConfig::default();
+            let mut t_cfg = TransportConfig::default().with_default_mesh_tls();
             if let Ok(bind_v4) = format!("0.0.0.0:{}", engine.config.listen_port).parse() {
                 t_cfg.bind_addrs = vec![bind_v4];
             }
@@ -1279,6 +1279,31 @@ impl IpcHandler for DaemonEngine {
                     .map(|ip| format!("{query} -> {ip}"))
                     .unwrap_or_else(|| format!("NXDOMAIN: {query}"));
                 IpcResponse::Success { message: msg }
+            }
+            IpcRequest::ConnectPeer { node_id, endpoint } => {
+                let Some(handle) = self.transport_handle_fast() else {
+                    return IpcResponse::Error {
+                        error: "Transport engine not active".into(),
+                    };
+                };
+                let Ok(peer_id) = node_id.parse::<NodeId>() else {
+                    return IpcResponse::Error {
+                        error: format!("Invalid NodeId '{node_id}'"),
+                    };
+                };
+                let Ok(addr) = endpoint.parse::<std::net::SocketAddr>() else {
+                    return IpcResponse::Error {
+                        error: format!("Invalid endpoint '{endpoint}'"),
+                    };
+                };
+                match handle.connect(peer_id, addr).await {
+                    Ok(()) => IpcResponse::Success {
+                        message: format!("Connected to peer {peer_id} at {addr} (PQC QUIC)"),
+                    },
+                    Err(e) => IpcResponse::Error {
+                        error: format!("QUIC connect to {addr} failed: {e}"),
+                    },
+                }
             }
         }
     }

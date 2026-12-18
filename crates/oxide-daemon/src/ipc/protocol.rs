@@ -59,6 +59,10 @@ pub enum IpcRequest {
     ResolveDns {
         query: String,
     },
+    ConnectPeer {
+        node_id: String,
+        endpoint: String,
+    },
 }
 
 /// Response messages returned from Daemon to CLI

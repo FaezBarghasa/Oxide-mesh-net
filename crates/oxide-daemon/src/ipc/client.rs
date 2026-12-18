@@ -221,6 +221,22 @@ impl IpcClient {
         }
     }
 
+    /// Dial a mesh peer endpoint directly over QUIC
+    pub async fn connect_peer(
+        &mut self,
+        node_id: String,
+        endpoint: String,
+    ) -> Result<String, std::io::Error> {
+        match self
+            .send(&IpcRequest::ConnectPeer { node_id, endpoint })
+            .await?
+        {
+            IpcResponse::Success { message } => Ok(message),
+            IpcResponse::Error { error } => Err(Error::other(error)),
+            _ => Err(Error::new(ErrorKind::InvalidData, "Unexpected response")),
+        }
+    }
+
     /// Queue a BLAKE3-verified Oxide-Drop file transfer
     pub async fn drop_send(
         &mut self,

@@ -662,6 +662,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             let res = client.up(None).await?;
             println!("{res}");
+            let conn_res = client
+                .connect_peer(
+                    inv.bootstrap_node.to_string(),
+                    inv.bootstrap_endpoint.to_string(),
+                )
+                .await?;
+            println!("{conn_res}");
         }
     }
 
