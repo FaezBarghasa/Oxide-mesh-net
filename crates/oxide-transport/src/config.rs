@@ -91,11 +91,24 @@ pub enum CongestionControl {
 }
 
 impl CongestionControl {
-    pub fn configure(&self, _transport: &mut QuinnTransportConfig) {
+    /// Apply the selected congestion control algorithm to a Quinn `TransportConfig`.
+    pub fn configure(&self, transport: &mut QuinnTransportConfig) {
         match self {
-            CongestionControl::Cubic => {}
-            CongestionControl::Bbr => {}
-            CongestionControl::NewReno => {}
+            CongestionControl::Cubic => {
+                transport.congestion_controller_factory(Arc::new(
+                    quinn::congestion::CubicConfig::default(),
+                ));
+            }
+            CongestionControl::Bbr => {
+                transport.congestion_controller_factory(Arc::new(
+                    quinn::congestion::BbrConfig::default(),
+                ));
+            }
+            CongestionControl::NewReno => {
+                transport.congestion_controller_factory(Arc::new(
+                    quinn::congestion::NewRenoConfig::default(),
+                ));
+            }
         }
     }
 }
@@ -139,6 +152,7 @@ pub fn make_client_config(config: &TransportConfig) -> Result<ClientConfig, Tran
     transport.keep_alive_interval(Some(config.keepalive_interval));
     transport.datagram_receive_buffer_size(Some(config.max_datagram_size));
     transport.datagram_send_buffer_size(config.max_datagram_size);
+    config.congestion_control.configure(&mut transport);
 
     let quic_crypto = QuicClientConfig::try_from(client_crypto)
         .map_err(|e| TransportError::Config(e.to_string()))?;
@@ -197,6 +211,7 @@ pub fn make_server_config(config: &TransportConfig) -> Result<ServerConfig, Tran
     transport.keep_alive_interval(Some(config.keepalive_interval));
     transport.datagram_receive_buffer_size(Some(config.max_datagram_size));
     transport.datagram_send_buffer_size(config.max_datagram_size);
+    config.congestion_control.configure(&mut transport);
     transport.max_concurrent_bidi_streams(VarInt::from_u32(100));
     transport.max_concurrent_uni_streams(VarInt::from_u32(1000));
 

@@ -56,6 +56,7 @@ pub struct AppState {
     pub ingress_services: Vec<IngressService>,
     pub pty_peer_id: Option<String>,
     pub pty_lines: Vec<String>,
+    pub webrtc_signals: Vec<String>,
 
     // Audit & Debug
     pub merkle_logs: Vec<MerkleAuditLogEntry>,
@@ -226,6 +227,7 @@ impl AppState {
             ingress_services: Vec::new(),
             pty_peer_id: None,
             pty_lines: Vec::new(),
+            webrtc_signals: Vec::new(),
             merkle_logs: Vec::new(),
             verified_merkle_seqs: Vec::new(),
             packet_stream: Vec::new(),
@@ -560,6 +562,7 @@ impl AppState {
             }],
             pty_peer_id: None,
             pty_lines: Vec::new(),
+            webrtc_signals: Vec::new(),
             verified_merkle_seqs: Vec::new(),
 
             merkle_logs: vec![

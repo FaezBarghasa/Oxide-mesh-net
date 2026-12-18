@@ -134,6 +134,11 @@ pub enum ControlCommand {
     ClosePtySession {
         peer_id: String,
     },
+    WebRtcSignal {
+        peer_id: String,
+        kind: String,
+        payload: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,4 +154,9 @@ pub struct ControlAck {
 pub enum WsServerFrame {
     Delta(Box<DaemonStateDelta>),
     Ack(ControlAck),
+    WebRtcSignal {
+        from_peer: String,
+        kind: String,
+        payload: String,
+    },
 }

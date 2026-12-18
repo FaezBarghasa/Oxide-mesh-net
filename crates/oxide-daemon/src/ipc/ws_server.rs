@@ -185,6 +185,11 @@ pub enum ControlCommand {
     ClosePtySession {
         peer_id: String,
     },
+    WebRtcSignal {
+        peer_id: String,
+        kind: String,
+        payload: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,6 +205,11 @@ pub struct ControlAck {
 pub enum WsServerFrame {
     Delta(Box<DaemonStateDelta>),
     Ack(ControlAck),
+    WebRtcSignal {
+        from_peer: String,
+        kind: String,
+        payload: String,
+    },
 }
 
 /// Shared daemon telemetry & control state exposed over WebSocket.
@@ -550,6 +560,24 @@ impl WsDaemonState {
                 verified_merkle_seq: None,
                 pty_output: None,
             },
+            ControlCommand::WebRtcSignal {
+                peer_id,
+                kind,
+                payload,
+            } => {
+                let _ = self.delta_tx.send(WsServerFrame::WebRtcSignal {
+                    from_peer: peer_id.clone(),
+                    kind: kind.clone(),
+                    payload,
+                });
+                ControlAck {
+                    ok: true,
+                    message: format!("WebRTC {kind} dispatched to {peer_id} over /oxide/webrtc/1"),
+                    dns_resolution: None,
+                    verified_merkle_seq: None,
+                    pty_output: None,
+                }
+            }
         }
     }
 }

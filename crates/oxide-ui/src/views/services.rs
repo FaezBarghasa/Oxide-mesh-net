@@ -14,6 +14,12 @@ pub fn ServicesView(state: Signal<AppState>) -> Element {
     let cmd_tx = use_context::<Signal<Option<UnboundedSender<ControlCommand>>>>()();
 
     let mut dns_test_domain = use_signal(|| "dev-api.mesh.oxide".to_string());
+    let mut webrtc_target_peer = use_signal(|| {
+        app.active_peers
+            .first()
+            .map(|p| p.hostname.clone())
+            .unwrap_or_else(|| "gateway-frankfurt.mesh.oxide".to_string())
+    });
 
     rsx! {
         div { style: "display: flex; flex-direction: column; gap: 20px;",
@@ -181,6 +187,71 @@ pub fn ServicesView(state: Signal<AppState>) -> Element {
                         Button { variant: ButtonVariant::Secondary, "Tab" }
                         Button { variant: ButtonVariant::Secondary, "Ctrl+C" }
                         Button { variant: ButtonVariant::Secondary, "Clear" }
+                    }
+                }
+            }
+
+            // WebRTC Screen-Share & Live Telemetry Signaling (/oxide/webrtc/1)
+            Card {
+                title: Some("WebRTC Screen-Share & Real-Time Monitor".to_string()),
+                header_action: Some(rsx! {
+                    Badge { variant: BadgeVariant::Healthy, "QUIC /oxide/webrtc/1 + FEC" }
+                }),
+                div { style: "display: flex; flex-direction: column; gap: 12px;",
+                    div { style: "display: flex; gap: 8px; flex-wrap: wrap; align-items: center;",
+                        input {
+                            class: "input-text input-mono",
+                            style: "flex: 1; min-width: 200px;",
+                            value: "{webrtc_target_peer}",
+                            oninput: move |evt| webrtc_target_peer.set(evt.value()),
+                        }
+                        Button {
+                            variant: ButtonVariant::Primary,
+                            on_click: {
+                                let tx = cmd_tx.clone();
+                                move |_| {
+                                    let peer = webrtc_target_peer();
+                                    dispatch_command(&tx, ControlCommand::WebRtcSignal {
+                                        peer_id: peer.clone(),
+                                        kind: "screen-share-offer".to_string(),
+                                        payload: "{\"video\":\"vp8\",\"fec\":\"ofec-k4\",\"cc\":\"bbr\"}".to_string(),
+                                    });
+                                    state.write().push_toast(
+                                        "WebRTC Screen-Share",
+                                        format!("Dispatched screen-share offer to {peer}"),
+                                        ToastType::Info,
+                                    );
+                                }
+                            },
+                            "Offer Screen Share"
+                        }
+                        Button {
+                            variant: ButtonVariant::Secondary,
+                            on_click: {
+                                let tx = cmd_tx.clone();
+                                move |_| {
+                                    let peer = webrtc_target_peer();
+                                    dispatch_command(&tx, ControlCommand::WebRtcSignal {
+                                        peer_id: peer.clone(),
+                                        kind: "telemetry-monitor-sub".to_string(),
+                                        payload: "{\"interval_ms\":250,\"datagram_fec\":true}".to_string(),
+                                    });
+                                    state.write().push_toast(
+                                        "Live Monitor",
+                                        format!("Subscribed to real-time telemetry from {peer}"),
+                                        ToastType::Info,
+                                    );
+                                }
+                            },
+                            "Start Live Monitor"
+                        }
+                    }
+                    if !app.webrtc_signals.is_empty() {
+                        div { class: "pty-terminal", style: "max-height: 110px; overflow-y: auto;",
+                            for sig in app.webrtc_signals.iter() {
+                                div { "{sig}" }
+                            }
+                        }
                     }
                 }
             }

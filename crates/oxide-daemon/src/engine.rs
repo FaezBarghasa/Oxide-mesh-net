@@ -278,6 +278,42 @@ impl DaemonEngine {
                             );
                         }
                     }
+                    0x04 => {
+                        // /oxide/webrtc/1: [u16 kind_len][kind][u16 payload_len][payload]
+                        if !eng.evaluate_stream_acl(3478) {
+                            let _ = send.write_all(b"ERR:ACL_DENIED\n").await;
+                            let _ = send.finish();
+                            return;
+                        }
+                        let mut klen_buf = [0u8; 2];
+                        if recv.read_exact(&mut klen_buf).await.is_err() {
+                            return;
+                        }
+                        let klen = (u16::from_be_bytes(klen_buf) as usize).min(256);
+                        let mut kind_buf = vec![0u8; klen];
+                        let mut plen_buf = [0u8; 2];
+                        if recv.read_exact(&mut kind_buf).await.is_err()
+                            || recv.read_exact(&mut plen_buf).await.is_err()
+                        {
+                            return;
+                        }
+                        let plen = (u16::from_be_bytes(plen_buf) as usize).min(65535);
+                        let mut payload_buf = vec![0u8; plen];
+                        if recv.read_exact(&mut payload_buf).await.is_err() {
+                            return;
+                        }
+                        let kind = String::from_utf8_lossy(&kind_buf).to_string();
+                        let payload = String::from_utf8_lossy(&payload_buf).to_string();
+                        let _ = eng.ws_state.delta_tx.send(
+                            crate::ipc::ws_server::WsServerFrame::WebRtcSignal {
+                                from_peer: node_id.to_string(),
+                                kind,
+                                payload,
+                            },
+                        );
+                        let _ = send.write_all(b"OK:WEBRTC_SIGNAL\n").await;
+                        let _ = send.finish();
+                    }
                     other => {
                         tracing::debug!("Unknown QUIC bi-stream tag {other} from {node_id}");
                         let _ = eng.tunnel_active.load(std::sync::atomic::Ordering::Relaxed);

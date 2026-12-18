@@ -165,6 +165,13 @@ pub async fn run_ws_bridge(
                 match frame {
                     WsServerFrame::Delta(d) => StateReconciler::apply_delta(&mut s, *d),
                     WsServerFrame::Ack(a) => StateReconciler::apply_ack(&mut s, a),
+                    WsServerFrame::WebRtcSignal { from_peer, kind, .. } => {
+                        s.webrtc_signals.push(format!("[{from_peer}] {kind}"));
+                        if s.webrtc_signals.len() > 32 {
+                            let overflow = s.webrtc_signals.len() - 32;
+                            s.webrtc_signals.drain(0..overflow);
+                        }
+                    }
                 }
             }
         } else if let Some(txt) = evt.data().as_string() {
@@ -173,6 +180,13 @@ pub async fn run_ws_bridge(
                 match frame {
                     WsServerFrame::Delta(d) => StateReconciler::apply_delta(&mut s, *d),
                     WsServerFrame::Ack(a) => StateReconciler::apply_ack(&mut s, a),
+                    WsServerFrame::WebRtcSignal { from_peer, kind, .. } => {
+                        s.webrtc_signals.push(format!("[{from_peer}] {kind}"));
+                        if s.webrtc_signals.len() > 32 {
+                            let overflow = s.webrtc_signals.len() - 32;
+                            s.webrtc_signals.drain(0..overflow);
+                        }
+                    }
                 }
             }
         }
@@ -252,6 +266,13 @@ pub async fn run_ws_bridge(
                                         match frame {
                                             WsServerFrame::Delta(d) => StateReconciler::apply_delta(&mut s, *d),
                                             WsServerFrame::Ack(a) => StateReconciler::apply_ack(&mut s, a),
+                                            WsServerFrame::WebRtcSignal { from_peer, kind, .. } => {
+                                                s.webrtc_signals.push(format!("[{from_peer}] {kind}"));
+                                                if s.webrtc_signals.len() > 32 {
+                                                    let overflow = s.webrtc_signals.len() - 32;
+                                                    s.webrtc_signals.drain(0..overflow);
+                                                }
+                                            }
                                         }
                                     } else if let Ok(delta) = StateReconciler::decode_delta_postcard(&bin) {
                                         let mut s = state.write();
@@ -264,6 +285,13 @@ pub async fn run_ws_bridge(
                                         match frame {
                                             WsServerFrame::Delta(d) => StateReconciler::apply_delta(&mut s, *d),
                                             WsServerFrame::Ack(a) => StateReconciler::apply_ack(&mut s, a),
+                                            WsServerFrame::WebRtcSignal { from_peer, kind, .. } => {
+                                                s.webrtc_signals.push(format!("[{from_peer}] {kind}"));
+                                                if s.webrtc_signals.len() > 32 {
+                                                    let overflow = s.webrtc_signals.len() - 32;
+                                                    s.webrtc_signals.drain(0..overflow);
+                                                }
+                                            }
                                         }
                                     } else if let Ok(delta) = StateReconciler::decode_delta_json(&txt) {
                                         let mut s = state.write();

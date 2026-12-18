@@ -419,4 +419,39 @@ mod tests {
         }
         assert_eq!(cb.status(), CircuitStatus::FallbackWss);
     }
+
+    #[tokio::test]
+    async fn test_sim_lossy_link_30_percent_drop_and_jitter() {
+        let world = SimWorld::new(0xBEEF_2026);
+        let a = ipv4(10, 0, 1, 1, 51820);
+        let b = ipv4(10, 0, 2, 1, 51820);
+        world.register_host(a.ip(), a.ip(), SimNatKind::OpenInternet);
+        world.register_host(b.ip(), b.ip(), SimNatKind::OpenInternet);
+        world.set_impairment(LinkImpairment {
+            base_latency: Duration::from_millis(25),
+            jitter_max: Duration::from_millis(40),
+            loss_probability: 0.30,
+            path_mtu: 1360,
+            udp_blackout: false,
+            dpi_drop_magic: None,
+        });
+
+        let sock_a = world.bind_socket(a);
+        let sock_b = world.bind_socket(b);
+
+        let sent = 200usize;
+        for i in 0..sent {
+            let _ = sock_a.send_to(format!("PKT-{i}").as_bytes(), b).await;
+        }
+        let delivered = world.advance(Duration::from_millis(200));
+        let mut received = 0usize;
+        let mut buf = [0u8; 64];
+        while sock_b.recv_from(&mut buf).await.is_ok() {
+            received += 1;
+        }
+
+        // Under 30% synthetic packet drop, ~110..170 of 200 packets arrive without stalling.
+        assert_eq!(delivered, received);
+        assert!(received > 100 && received < 180, "unexpected received={received}");
+    }
 }

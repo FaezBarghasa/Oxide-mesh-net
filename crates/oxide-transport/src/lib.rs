@@ -5,6 +5,7 @@ pub mod config;
 pub mod dplpmtud;
 pub mod engine;
 pub mod error;
+pub mod fec;
 pub mod gossip;
 pub mod nat;
 pub mod porthopper;
