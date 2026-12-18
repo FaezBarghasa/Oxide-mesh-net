@@ -417,7 +417,7 @@ mod tests {
                 world.advance(Duration::from_secs(6));
             }
         }
-        assert_eq!(cb.status(), CircuitStatus::FallbackWss);
+        assert_eq!(cb.status(), CircuitStatus::FallbackH2);
     }
 
     #[tokio::test]
