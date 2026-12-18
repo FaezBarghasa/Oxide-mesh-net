@@ -38,6 +38,31 @@ impl RelayBroker {
     }
 }
 
+/// Verify `X-Oxide-Auth` header (`<node_id>.<unix_ts>.<pub_hex>.<sig_hex>`).
+fn verify_ws_auth_header(header: &str, max_skew_secs: u64) -> Option<NodeId> {
+    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+    let parts: Vec<&str> = header.split('.').collect();
+    if parts.len() != 4 {
+        return None;
+    }
+    let node_id: NodeId = parts[0].parse().ok()?;
+    let ts: u64 = parts[1].parse().ok()?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    if now.abs_diff(ts) > max_skew_secs {
+        return None;
+    }
+    let pub_bytes: [u8; 32] = hex::decode(parts[2]).ok()?.try_into().ok()?;
+    let sig_bytes: [u8; 64] = hex::decode(parts[3]).ok()?.try_into().ok()?;
+    let vk = VerifyingKey::from_bytes(&pub_bytes).ok()?;
+    let sig = Signature::from_bytes(&sig_bytes);
+    let msg = format!("{node_id}.{ts}");
+    vk.verify(msg.as_bytes(), &sig).ok()?;
+    Some(node_id)
+}
+
 /// WebSocket Fallback Tunnel endpoint disguised as telemetry stream
 pub async fn ws_telemetry_tunnel(
     req: HttpRequest,
@@ -49,7 +74,7 @@ pub async fn ws_telemetry_tunnel(
         .headers()
         .get("X-Oxide-Auth")
         .and_then(|v| v.to_str().ok())
-        .and_then(|h| oxide_transport::cdn_bridge::CdnEdgeTunnelClient::verify_ws_auth(h, 60))
+        .and_then(|h| verify_ws_auth_header(h, 60))
         .or_else(|| {
             req.headers()
                 .get("X-Oxide-Node-Id")
