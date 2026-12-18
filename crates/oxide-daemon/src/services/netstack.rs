@@ -1,7 +1,8 @@
 //! Rootless userspace SOCKS5 & HTTP CONNECT network proxy engine
 
 use arc_swap::ArcSwap;
-use oxide_acl::rules::{AclAction, AclEngine};
+use oxide_acl::rules::{AclDirection, AclEngine, AclResult, PacketMeta, Protocol};
+use oxide_core::OverlayIp;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -64,6 +65,7 @@ pub struct UserspaceNetstackServer {
     config: NetstackConfig,
     stats: Arc<NetstackStats>,
     is_running: Arc<AtomicBool>,
+    acl_engine: Option<Arc<ArcSwap<AclEngine>>>,
 }
 
 impl UserspaceNetstackServer {
@@ -72,7 +74,13 @@ impl UserspaceNetstackServer {
             config,
             stats: Arc::new(NetstackStats::default()),
             is_running: Arc::new(AtomicBool::new(false)),
+            acl_engine: None,
         }
+    }
+
+    pub fn with_acl(mut self, acl_engine: Arc<ArcSwap<AclEngine>>) -> Self {
+        self.acl_engine = Some(acl_engine);
+        self
     }
 
     /// Parse SOCKS5 initial greeting handshake
@@ -108,8 +116,16 @@ impl UserspaceNetstackServer {
         Ok(())
     }
 
-    /// Parse SOCKS5 connection request and extract target destination
+    /// Parse SOCKS5 connection request and extract target destination (with dynamic UDP bind when `UDP ASSOCIATE`).
     pub async fn handle_socks5_request(stream: &mut TcpStream) -> Result<Socks5Command, String> {
+        let (cmd, _udp) = Self::handle_socks5_request_with_udp(stream).await?;
+        Ok(cmd)
+    }
+
+    /// Parse SOCKS5 connection request, binding an ephemeral per-session UDP socket for `UDP ASSOCIATE`.
+    pub async fn handle_socks5_request_with_udp(
+        stream: &mut TcpStream,
+    ) -> Result<(Socks5Command, Option<tokio::net::UdpSocket>), String> {
         let mut req_header = [0u8; 4];
         stream
             .read_exact(&mut req_header)
@@ -196,7 +212,20 @@ impl UserspaceNetstackServer {
             atyp => return Err(format!("Unsupported address type: {}", atyp)),
         };
 
-        // Send success reply to client
+        let (udp_sock, bind_port_bytes) = if cmd == SOCKS5_CMD_UDP_ASSOCIATE {
+            let sock = tokio::net::UdpSocket::bind("127.0.0.1:0")
+                .await
+                .map_err(|e| format!("Failed to bind UDP associate socket: {e}"))?;
+            let port = sock
+                .local_addr()
+                .map(|a| a.port())
+                .map_err(|e| format!("Failed to read bound UDP port: {e}"))?;
+            (Some(sock), port.to_be_bytes())
+        } else {
+            (None, 1055u16.to_be_bytes())
+        };
+
+        // Send success reply with actual bound port
         let reply = [
             SOCKS5_VERSION,
             SOCKS5_REPLY_SUCCESS,
@@ -206,8 +235,8 @@ impl UserspaceNetstackServer {
             0,
             0,
             1,
-            4,
-            31, // Bound to 127.0.0.1:1055
+            bind_port_bytes[0],
+            bind_port_bytes[1],
         ];
         stream
             .write_all(&reply)
@@ -215,9 +244,9 @@ impl UserspaceNetstackServer {
             .map_err(|e| format!("Failed to write request reply: {}", e))?;
 
         if cmd == SOCKS5_CMD_UDP_ASSOCIATE {
-            Ok(Socks5Command::UdpAssociate(target))
+            Ok((Socks5Command::UdpAssociate(target), udp_sock))
         } else {
-            Ok(Socks5Command::Connect(target))
+            Ok((Socks5Command::Connect(target), None))
         }
     }
 
@@ -265,12 +294,27 @@ impl UserspaceNetstackServer {
                 match listener.accept().await {
                     Ok((mut client, _peer_addr)) => {
                         let stats = server.stats.clone();
+                        let acl = server.acl_engine.clone();
                         tokio::spawn(async move {
                             if let Ok(()) = Self::handle_socks5_greeting(&mut client).await
-                                && let Ok(cmd) = Self::handle_socks5_request(&mut client).await
+                                && let Ok((cmd, udp_sock)) =
+                                    Self::handle_socks5_request_with_udp(&mut client).await
                             {
                                 match cmd {
                                     Socks5Command::Connect(target) => {
+                                        let dst_port = match &target {
+                                            TargetAddress::Ip(sa) => sa.port(),
+                                            TargetAddress::Domain(_, port) => *port,
+                                        };
+                                        if let Some(ref acl_engine) = acl
+                                            && !Self::evaluate_port_acl(
+                                                acl_engine,
+                                                dst_port,
+                                                Protocol::Tcp,
+                                            )
+                                        {
+                                            return;
+                                        }
                                         let target_addr_res = match target {
                                             TargetAddress::Ip(sa) => Ok(sa),
                                             TargetAddress::Domain(dom, port) => {
@@ -292,7 +336,12 @@ impl UserspaceNetstackServer {
                                         }
                                     }
                                     Socks5Command::UdpAssociate(_client_assoc_addr) => {
-                                        Self::run_udp_associate_relay(client, stats).await;
+                                        if let Some(local_sock) = udp_sock {
+                                            Self::run_udp_associate_relay(
+                                                client, local_sock, acl, stats,
+                                            )
+                                            .await;
+                                        }
                                     }
                                 }
                             }
@@ -364,15 +413,30 @@ impl UserspaceNetstackServer {
         out
     }
 
-    /// Relay RFC 1928 UDP datagrams for WebRTC / rootless UDP traffic until the TCP control stream closes.
-    pub async fn run_udp_associate_relay(mut client: TcpStream, stats: Arc<NetstackStats>) {
-        let local_sock = match tokio::net::UdpSocket::bind("127.0.0.1:1055").await {
-            Ok(s) => s,
-            Err(_) => match tokio::net::UdpSocket::bind("127.0.0.1:0").await {
-                Ok(s) => s,
-                Err(_) => return,
-            },
+    fn evaluate_port_acl(
+        acl_engine: &ArcSwap<AclEngine>,
+        dst_port: u16,
+        protocol: Protocol,
+    ) -> bool {
+        let meta = PacketMeta {
+            src_ip: OverlayIp::V4(Ipv4Addr::new(100, 64, 0, 1)),
+            dst_ip: OverlayIp::V4(Ipv4Addr::new(100, 64, 0, 1)),
+            src_identity: None,
+            protocol,
+            src_port: 0,
+            dst_port,
+            direction: AclDirection::Egress,
         };
+        acl_engine.load().evaluate(&meta) != AclResult::Deny
+    }
+
+    /// Relay RFC 1928 UDP datagrams for WebRTC / rootless UDP traffic until the TCP control stream closes.
+    pub async fn run_udp_associate_relay(
+        mut client: TcpStream,
+        local_sock: tokio::net::UdpSocket,
+        acl_engine: Option<Arc<ArcSwap<AclEngine>>>,
+        stats: Arc<NetstackStats>,
+    ) {
         let Ok(outbound_sock) = tokio::net::UdpSocket::bind("0.0.0.0:0").await else {
             return;
         };
@@ -397,6 +461,15 @@ impl UserspaceNetstackServer {
                     if let Ok((n, src)) = res {
                         client_udp_addr = Some(src);
                         if let Some((target, payload)) = Self::parse_socks5_udp_datagram(&in_buf[..n]) {
+                            let dst_port = match &target {
+                                TargetAddress::Ip(sa) => sa.port(),
+                                TargetAddress::Domain(_, port) => *port,
+                            };
+                            if let Some(ref acl) = acl_engine
+                                && !Self::evaluate_port_acl(acl, dst_port, Protocol::Udp)
+                            {
+                                continue;
+                            }
                             let dest = match target {
                                 TargetAddress::Ip(sa) => Some(sa),
                                 TargetAddress::Domain(dom, port) => tokio::net::lookup_host(format!("{dom}:{port}"))
@@ -462,5 +535,64 @@ mod tests {
             UserspaceNetstackServer::parse_socks5_udp_datagram(&framed).expect("valid udp frame");
         assert_eq!(parsed_addr, TargetAddress::Ip(remote));
         assert_eq!(parsed_payload, payload);
+    }
+
+    #[tokio::test]
+    async fn test_concurrent_udp_associate_distinct_bound_ports() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server_addr = listener.local_addr().unwrap();
+
+        let srv_task = tokio::spawn(async move {
+            let mut ports = Vec::new();
+            for _ in 0..2 {
+                let (mut srv_stream, _) = listener.accept().await.unwrap();
+                UserspaceNetstackServer::handle_socks5_greeting(&mut srv_stream)
+                    .await
+                    .unwrap();
+                let (cmd, udp_opt) =
+                    UserspaceNetstackServer::handle_socks5_request_with_udp(&mut srv_stream)
+                        .await
+                        .unwrap();
+                assert!(matches!(cmd, Socks5Command::UdpAssociate(_)));
+                let sock = udp_opt.expect("bound UDP socket");
+                ports.push(sock.local_addr().unwrap().port());
+            }
+            ports
+        });
+
+        let mut reply_ports = Vec::new();
+        for _ in 0..2 {
+            let mut cli = TcpStream::connect(server_addr).await.unwrap();
+            cli.write_all(&[SOCKS5_VERSION, 1, SOCKS5_AUTH_NONE])
+                .await
+                .unwrap();
+            let mut greet = [0u8; 2];
+            cli.read_exact(&mut greet).await.unwrap();
+            assert_eq!(greet, [SOCKS5_VERSION, SOCKS5_AUTH_NONE]);
+
+            cli.write_all(&[
+                SOCKS5_VERSION,
+                SOCKS5_CMD_UDP_ASSOCIATE,
+                0x00,
+                SOCKS5_ATYP_IPV4,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ])
+            .await
+            .unwrap();
+            let mut rep = [0u8; 10];
+            cli.read_exact(&mut rep).await.unwrap();
+            assert_eq!(rep[1], SOCKS5_REPLY_SUCCESS);
+            reply_ports.push(u16::from_be_bytes([rep[8], rep[9]]));
+        }
+
+        let srv_ports = srv_task.await.unwrap();
+        assert_eq!(reply_ports, srv_ports);
+        assert_ne!(reply_ports[0], 0);
+        assert_ne!(reply_ports[0], reply_ports[1]);
     }
 }

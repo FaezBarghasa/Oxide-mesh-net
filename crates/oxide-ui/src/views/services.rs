@@ -220,8 +220,7 @@ pub fn ServicesView(state: Signal<AppState>) -> Element {
                                             use wasm_bindgen::JsCast;
                                             let Some(win) = web_sys::window() else { return; };
                                             let Ok(devices) = win.navigator().media_devices() else { return; };
-                                            let opts = web_sys::DisplayMediaStreamOptions::new();
-                                            let Ok(promise) = devices.get_display_media_with_constraints(&opts) else { return; };
+                                            let Ok(promise) = devices.get_display_media() else { return; };
                                             let Ok(stream_val) = wasm_bindgen_futures::JsFuture::from(promise).await else { return; };
                                             let Ok(stream) = stream_val.dyn_into::<web_sys::MediaStream>() else { return; };
                                             let Ok(pc) = web_sys::RtcPeerConnection::new() else { return; };

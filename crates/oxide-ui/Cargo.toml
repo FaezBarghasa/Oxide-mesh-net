@@ -40,7 +40,7 @@ web-sys = { version = "0.3", features = [
     "Navigator",
     "MediaDevices",
     "MediaStream",
-    "DisplayMediaStreamOptions",
+    "MediaStreamTrack",
     "RtcPeerConnection",
     "RtcSessionDescriptionInit",
     "RtcSdpType",
