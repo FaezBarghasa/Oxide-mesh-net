@@ -23,5 +23,5 @@ toml = { workspace = true }
 blake3 = { workspace = true }
 
 [[bin]]
-name = "oxide"
+name = "oxide-mesh-net"
 path = "src/main.rs"

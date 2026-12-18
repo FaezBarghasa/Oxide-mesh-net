@@ -23,7 +23,7 @@ use std::time::Instant;
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "oxide",
+    name = "oxide-mesh-net",
     about = "Enterprise-Grade Zero-Trust Overlay Mesh Network Management CLI",
     version
 )]
