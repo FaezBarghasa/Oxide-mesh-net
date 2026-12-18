@@ -7,6 +7,7 @@ pub mod engine;
 pub mod error;
 pub mod fec;
 pub mod gossip;
+pub mod h2_fallback;
 pub mod nat;
 pub mod porthopper;
 pub mod reality;

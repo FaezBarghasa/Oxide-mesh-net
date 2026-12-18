@@ -13,8 +13,20 @@ pub enum CircuitStatus {
     PrimaryUdp,
     /// Degraded state; verifying UDP connectivity
     Degraded,
+    /// Fallback active; routing packets over HTTP/2 (`h2` over TLS 1.3) stream (anti-QUIC-filter)
+    FallbackH2,
     /// Fallback active; routing packets over Actix Web WSS tunnel
     FallbackWss,
+}
+
+/// Preferred fallback transport when ISP filters QUIC/UDP
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FallbackMode {
+    /// Prefer HTTP/2 (`h2` over TLS 1.3) first, then WSS
+    #[default]
+    H2First,
+    /// Prefer WebSocket (`WSS`) first
+    WssFirst,
 }
 
 /// Circuit Breaker Configuration
@@ -24,6 +36,7 @@ pub struct CircuitBreakerConfig {
     pub trigger_duration: Duration,        // e.g. 5 seconds
     pub recovery_success_threshold: usize, // e.g. 5 successful pings
     pub probe_interval: Duration,          // e.g. 2 seconds
+    pub fallback_mode: FallbackMode,
 }
 
 impl Default for CircuitBreakerConfig {
@@ -33,6 +46,7 @@ impl Default for CircuitBreakerConfig {
             trigger_duration: Duration::from_secs(5),
             recovery_success_threshold: 5,
             probe_interval: Duration::from_secs(2),
+            fallback_mode: FallbackMode::H2First,
         }
     }
 }
@@ -82,7 +96,10 @@ impl TransportCircuitBreaker {
                 } else if let Some(since) = self.high_loss_since
                     && now.duration_since(since) >= self.config.trigger_duration
                 {
-                    self.status = CircuitStatus::FallbackWss;
+                    self.status = match self.config.fallback_mode {
+                        FallbackMode::H2First => CircuitStatus::FallbackH2,
+                        FallbackMode::WssFirst => CircuitStatus::FallbackWss,
+                    };
                 }
             } else {
                 self.high_loss_since = None;
@@ -96,7 +113,10 @@ impl TransportCircuitBreaker {
 
     /// Record background UDP recovery ping result while in fallback
     pub fn record_recovery_ping(&mut self, success: bool) {
-        if self.status == CircuitStatus::FallbackWss {
+        if matches!(
+            self.status,
+            CircuitStatus::FallbackWss | CircuitStatus::FallbackH2
+        ) {
             if success {
                 self.consecutive_recovery_pings += 1;
                 if self.consecutive_recovery_pings >= self.config.recovery_success_threshold {
@@ -140,7 +160,7 @@ mod tests {
             breaker.record_sample(i >= 45, now);
         }
 
-        assert_eq!(breaker.status(), CircuitStatus::FallbackWss);
+        assert_eq!(breaker.status(), CircuitStatus::FallbackH2);
 
         // Feed 3 successful recovery pings
         breaker.record_recovery_ping(true);

@@ -18,6 +18,8 @@ rustls = { workspace = true }
 webpki-roots = "1.0"
 tokio-rustls = { workspace = true }
 tokio-tungstenite = { workspace = true }
+h2 = "0.4"
+http = "1"
 futures-util = "0.3"
 bytes = { workspace = true }
 tracing = { workspace = true }

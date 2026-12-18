@@ -45,6 +45,7 @@ fn test_middlebox_chaos_total_udp_blackout_and_failover() {
         trigger_duration: Duration::from_millis(200),
         recovery_success_threshold: 3,
         probe_interval: Duration::from_millis(50),
+        ..Default::default()
     };
     let mut breaker = TransportCircuitBreaker::new(config);
     let mut now = Instant::now();
@@ -63,8 +64,8 @@ fn test_middlebox_chaos_total_udp_blackout_and_failover() {
         breaker.record_sample(false, now);
     }
 
-    // Failover must activate
-    assert_eq!(breaker.status(), CircuitStatus::FallbackWss);
+    // Failover must activate (H2 browser-mimicry first)
+    assert_eq!(breaker.status(), CircuitStatus::FallbackH2);
 
     // UDP recovers: background probe receives 3 successful pings
     breaker.record_recovery_ping(true);
