@@ -998,6 +998,70 @@ impl IpcHandler for DaemonEngine {
                     },
                 }
             }
+            IpcRequest::SshTunnel {
+                target,
+                local_port,
+                remote_port,
+            } => {
+                if !self.evaluate_stream_acl(remote_port) {
+                    return IpcResponse::Error {
+                        error: format!("ACL denied SSH/TCP port {remote_port} on '{target}'"),
+                    };
+                }
+                let Some(handle) = self.transport_handle_fast() else {
+                    return IpcResponse::Error {
+                        error: format!("No active QUIC transport for Oxide-SSH tunnel '{target}'"),
+                    };
+                };
+                let Ok(peer_id) = target.parse::<NodeId>() else {
+                    return IpcResponse::Error {
+                        error: format!("Invalid peer NodeId '{target}'"),
+                    };
+                };
+                match tokio::net::TcpListener::bind(("127.0.0.1", local_port)).await {
+                    Ok(listener) => {
+                        let bound_port = listener
+                            .local_addr()
+                            .map(|a| a.port())
+                            .unwrap_or(local_port);
+                        let remote_addr = format!("127.0.0.1:{remote_port}");
+                        tokio::spawn(async move {
+                            while let Ok((mut client_tcp, _)) = listener.accept().await {
+                                let h = handle.clone();
+                                let r_addr = remote_addr.clone();
+                                tokio::spawn(async move {
+                                    if let Ok((mut send, mut recv)) = h.open_bi_stream(peer_id).await
+                                    {
+                                        let addr_bytes = r_addr.as_bytes();
+                                        let len = (addr_bytes.len().min(u16::MAX as usize)) as u16;
+                                        if send.write_all(&[0x03]).await.is_ok()
+                                            && send.write_all(&len.to_be_bytes()).await.is_ok()
+                                            && send
+                                                .write_all(&addr_bytes[..len as usize])
+                                                .await
+                                                .is_ok()
+                                        {
+                                            let (mut tcp_r, mut tcp_w) = client_tcp.split();
+                                            let _ = tokio::join!(
+                                                tokio::io::copy(&mut tcp_r, &mut send),
+                                                tokio::io::copy(&mut recv, &mut tcp_w)
+                                            );
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                        IpcResponse::Success {
+                            message: format!(
+                                "Oxide-SSH tunnel listening on 127.0.0.1:{bound_port} -> {target}:{remote_port} (/oxide/netstack/1)"
+                            ),
+                        }
+                    }
+                    Err(e) => IpcResponse::Error {
+                        error: format!("Failed to bind local tunnel 127.0.0.1:{local_port}: {e}"),
+                    },
+                }
+            }
             IpcRequest::DropSend {
                 target,
                 filename,

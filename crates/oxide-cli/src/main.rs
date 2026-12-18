@@ -122,10 +122,16 @@ enum Commands {
         domain: String,
     },
 
-    /// Connect to a peer via direct mesh SSH
+    /// Connect to a peer via direct mesh SSH or arbitrary-port TCP tunnel
     Ssh {
         /// Destination peer hostname or NodeId
         target: String,
+        /// Remote SSH/TCP port (default 22)
+        #[arg(short = 'p', long, default_value_t = 22)]
+        port: u16,
+        /// Forward local port to remote port (`LOCAL_PORT:REMOTE_PORT`) over `/oxide/netstack/1`
+        #[arg(short = 'L', long, value_name = "LOCAL_PORT:REMOTE_PORT")]
+        forward: Option<String>,
         /// Optional command to execute remotely
         #[arg(trailing_var_arg = true)]
         command: Vec<String>,
@@ -504,13 +510,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("  PEM Certificate:    /var/lib/oxide/certs/{}.crt", domain);
             println!("  Private Key:        /var/lib/oxide/certs/{}.key", domain);
         }
-        Commands::Ssh { target, command } => {
-            if command.is_empty() {
-                let res = client.ssh_start(target).await?;
+        Commands::Ssh {
+            target,
+            port,
+            forward,
+            command,
+        } => {
+            if let Some(spec) = forward {
+                let Some((l_str, r_str)) = spec.split_once(':') else {
+                    return Err(anyhow::anyhow!(
+                        "Invalid -L format '{spec}', expected LOCAL_PORT:REMOTE_PORT"
+                    ));
+                };
+                let local_port: u16 = l_str.parse()?;
+                let remote_port: u16 = r_str.parse()?;
+                let res = client.ssh_tunnel(target, local_port, remote_port).await?;
                 println!("{res}");
-            } else {
+            } else if !command.is_empty() {
                 let res = client.ssh_exec(target, command.join(" ")).await?;
                 print!("{res}");
+            } else if port != 22 {
+                let res = client.ssh_tunnel(target, 0, port).await?;
+                println!("{res}");
+            } else {
+                let res = client.ssh_start(target).await?;
+                println!("{res}");
             }
         }
         Commands::Drop { target, file } => {

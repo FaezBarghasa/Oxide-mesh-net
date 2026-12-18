@@ -42,6 +42,11 @@ pub enum IpcRequest {
         target: String,
         command: String,
     },
+    SshTunnel {
+        target: String,
+        local_port: u16,
+        remote_port: u16,
+    },
     DropSend {
         target: String,
         filename: String,

@@ -188,6 +188,27 @@ impl IpcClient {
         }
     }
 
+    /// Forward a local TCP port to an arbitrary remote port on a mesh peer over `/oxide/netstack/1`
+    pub async fn ssh_tunnel(
+        &mut self,
+        target: String,
+        local_port: u16,
+        remote_port: u16,
+    ) -> Result<String, std::io::Error> {
+        match self
+            .send(&IpcRequest::SshTunnel {
+                target,
+                local_port,
+                remote_port,
+            })
+            .await?
+        {
+            IpcResponse::Success { message } => Ok(message),
+            IpcResponse::Error { error } => Err(Error::other(error)),
+            _ => Err(Error::new(ErrorKind::InvalidData, "Unexpected response")),
+        }
+    }
+
     /// Queue a BLAKE3-verified Oxide-Drop file transfer
     pub async fn drop_send(
         &mut self,

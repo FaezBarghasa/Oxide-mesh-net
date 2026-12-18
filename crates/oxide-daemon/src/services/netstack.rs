@@ -290,12 +290,7 @@ impl UserspaceNetstackServer {
                                         }
                                     }
                                     Socks5Command::UdpAssociate(_client_assoc_addr) => {
-                                        // Keep client TCP connection alive while UDP association holds
-                                        let mut dummy = [0u8; 1];
-                                        while client.read_exact(&mut dummy).await.is_ok() {
-                                            tokio::time::sleep(tokio::time::Duration::from_secs(1))
-                                                .await;
-                                        }
+                                        Self::run_udp_associate_relay(client, stats).await;
                                     }
                                 }
                             }
@@ -309,6 +304,122 @@ impl UserspaceNetstackServer {
         });
 
         Ok(())
+    }
+
+    /// Parse an RFC 1928 SOCKS5 UDP request datagram header (`RSV(2) | FRAG(1) | ATYP(1) | DST.ADDR | DST.PORT | DATA`).
+    pub fn parse_socks5_udp_datagram(pkt: &[u8]) -> Option<(TargetAddress, &[u8])> {
+        if pkt.len() < 4 || pkt[2] != 0x00 {
+            return None; // Fragmented UDP datagrams (FRAG != 0) are dropped per RFC 1928
+        }
+        match pkt[3] {
+            SOCKS5_ATYP_IPV4 if pkt.len() >= 10 => {
+                let ip = Ipv4Addr::new(pkt[4], pkt[5], pkt[6], pkt[7]);
+                let port = u16::from_be_bytes([pkt[8], pkt[9]]);
+                Some((
+                    TargetAddress::Ip(SocketAddr::V4(SocketAddrV4::new(ip, port))),
+                    &pkt[10..],
+                ))
+            }
+            SOCKS5_ATYP_DOMAIN if pkt.len() >= 5 => {
+                let dlen = pkt[4] as usize;
+                if pkt.len() < 5 + dlen + 2 {
+                    return None;
+                }
+                let domain = String::from_utf8_lossy(&pkt[5..5 + dlen]).to_string();
+                let port = u16::from_be_bytes([pkt[5 + dlen], pkt[5 + dlen + 1]]);
+                Some((TargetAddress::Domain(domain, port), &pkt[5 + dlen + 2..]))
+            }
+            SOCKS5_ATYP_IPV6 if pkt.len() >= 22 => {
+                let mut ip_bytes = [0u8; 16];
+                ip_bytes.copy_from_slice(&pkt[4..20]);
+                let port = u16::from_be_bytes([pkt[20], pkt[21]]);
+                Some((
+                    TargetAddress::Ip(SocketAddr::new(Ipv6Addr::from(ip_bytes).into(), port)),
+                    &pkt[22..],
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    /// Encode an RFC 1928 SOCKS5 UDP response datagram for returning remote UDP payloads to the client.
+    pub fn encode_socks5_udp_datagram(src: SocketAddr, payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(22 + payload.len());
+        out.extend_from_slice(&[0x00, 0x00, 0x00]); // RSV=0, FRAG=0
+        match src {
+            SocketAddr::V4(v4) => {
+                out.push(SOCKS5_ATYP_IPV4);
+                out.extend_from_slice(&v4.ip().octets());
+                out.extend_from_slice(&v4.port().to_be_bytes());
+            }
+            SocketAddr::V6(v6) => {
+                out.push(SOCKS5_ATYP_IPV6);
+                out.extend_from_slice(&v6.ip().octets());
+                out.extend_from_slice(&v6.port().to_be_bytes());
+            }
+        }
+        out.extend_from_slice(payload);
+        out
+    }
+
+    /// Relay RFC 1928 UDP datagrams for WebRTC / rootless UDP traffic until the TCP control stream closes.
+    pub async fn run_udp_associate_relay(mut client: TcpStream, stats: Arc<NetstackStats>) {
+        let local_sock = match tokio::net::UdpSocket::bind("127.0.0.1:1055").await {
+            Ok(s) => s,
+            Err(_) => match tokio::net::UdpSocket::bind("127.0.0.1:0").await {
+                Ok(s) => s,
+                Err(_) => return,
+            },
+        };
+        let Ok(outbound_sock) = tokio::net::UdpSocket::bind("0.0.0.0:0").await else {
+            return;
+        };
+        stats.active_connections.fetch_add(1, Ordering::Relaxed);
+        stats
+            .total_connections_handled
+            .fetch_add(1, Ordering::Relaxed);
+
+        let mut client_udp_addr: Option<SocketAddr> = None;
+        let mut in_buf = vec![0u8; 65535];
+        let mut out_buf = vec![0u8; 65535];
+        let mut tcp_eof = [0u8; 1];
+
+        loop {
+            tokio::select! {
+                res = client.read(&mut tcp_eof) => {
+                    if matches!(res, Ok(0) | Err(_)) {
+                        break;
+                    }
+                }
+                res = local_sock.recv_from(&mut in_buf) => {
+                    if let Ok((n, src)) = res {
+                        client_udp_addr = Some(src);
+                        if let Some((target, payload)) = Self::parse_socks5_udp_datagram(&in_buf[..n]) {
+                            let dest = match target {
+                                TargetAddress::Ip(sa) => Some(sa),
+                                TargetAddress::Domain(dom, port) => tokio::net::lookup_host(format!("{dom}:{port}"))
+                                    .await
+                                    .ok()
+                                    .and_then(|mut it| it.next()),
+                            };
+                            if let Some(sa) = dest {
+                                let _ = outbound_sock.send_to(payload, sa).await;
+                            }
+                        }
+                    }
+                }
+                res = outbound_sock.recv_from(&mut out_buf) => {
+                    if let Ok((n, src)) = res
+                        && let Some(client_addr) = client_udp_addr
+                    {
+                        let framed = Self::encode_socks5_udp_datagram(src, &out_buf[..n]);
+                        let _ = local_sock.send_to(&framed, client_addr).await;
+                    }
+                }
+            }
+        }
+
+        stats.active_connections.fetch_sub(1, Ordering::Relaxed);
     }
 
     pub fn config(&self) -> &NetstackConfig {
@@ -338,5 +449,16 @@ mod tests {
 
         let ip_addr = TargetAddress::Ip("100.64.0.1:22".parse().unwrap());
         assert_eq!(ip_addr, TargetAddress::Ip("100.64.0.1:22".parse().unwrap()));
+    }
+
+    #[test]
+    fn test_socks5_udp_datagram_roundtrip() {
+        let remote: SocketAddr = "100.64.0.9:3478".parse().unwrap();
+        let payload = b"STUN-BINDING-REQ";
+        let framed = UserspaceNetstackServer::encode_socks5_udp_datagram(remote, payload);
+        let (parsed_addr, parsed_payload) =
+            UserspaceNetstackServer::parse_socks5_udp_datagram(&framed).expect("valid udp frame");
+        assert_eq!(parsed_addr, TargetAddress::Ip(remote));
+        assert_eq!(parsed_payload, payload);
     }
 }
