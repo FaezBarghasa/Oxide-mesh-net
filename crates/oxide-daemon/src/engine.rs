@@ -29,6 +29,9 @@ use crate::ipc::socket::{IpcHandler, SecureIpcServer};
 use crate::ipc::ws_server::{WsControlServer, WsDaemonState};
 use oxide_dns::server::{MagicDnsConfig, MagicDnsServer};
 
+type CdnPacketTx = tokio::sync::mpsc::Sender<(NodeId, oxide_protocol::WirePacket)>;
+type RelayStreamMap = std::collections::HashMap<u32, tokio::sync::mpsc::UnboundedSender<Vec<u8>>>;
+
 /// Daemon Master Controller
 pub struct DaemonEngine {
     config: DaemonConfig,
@@ -48,6 +51,9 @@ pub struct DaemonEngine {
     packet_arena: Arc<PacketArena>,
     transport_handle: Arc<ArcSwap<Option<TransportHandle>>>,
     h2_fallback_tx: Arc<ArcSwap<Option<tokio::sync::mpsc::Sender<oxide_protocol::WirePacket>>>>,
+    cdn_out_tx: Arc<ArcSwap<Option<CdnPacketTx>>>,
+    relay_streams: Arc<tokio::sync::Mutex<RelayStreamMap>>,
+    next_relay_stream_id: Arc<std::sync::atomic::AtomicU32>,
     ssh_tunnels:
         Arc<tokio::sync::Mutex<std::collections::HashMap<u16, tokio::sync::oneshot::Sender<()>>>>,
     start_time: Instant,
@@ -135,6 +141,9 @@ impl DaemonEngine {
             packet_arena,
             transport_handle: Arc::new(ArcSwap::from_pointee(None)),
             h2_fallback_tx: Arc::new(ArcSwap::from_pointee(None)),
+            cdn_out_tx: Arc::new(ArcSwap::from_pointee(None)),
+            relay_streams: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
+            next_relay_stream_id: Arc::new(std::sync::atomic::AtomicU32::new(1)),
             ssh_tunnels: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
             start_time,
         }
@@ -719,13 +728,106 @@ impl DaemonEngine {
                 edge_cfg,
                 engine.config.node_id,
             ));
-            let (_out_tx, out_rx) = tokio::sync::mpsc::channel(256);
+            let (out_tx, out_rx) = tokio::sync::mpsc::channel(256);
             let (in_tx, mut in_rx) = tokio::sync::mpsc::channel(256);
+            engine.cdn_out_tx.store(Arc::new(Some(out_tx.clone())));
             let cdn_run = cdn_client.clone();
             tokio::spawn(async move {
                 cdn_run.start_streaming(out_rx, in_tx).await;
             });
-            tokio::spawn(async move { while let Some((_from, _pkt)) = in_rx.recv().await {} });
+            let eng_relay = engine.clone();
+            tokio::spawn(async move {
+                while let Some((from_node, pkt)) = in_rx.recv().await {
+                    if pkt.header.packet_type == oxide_core::PacketType::HttpProxy as u8
+                        && pkt.payload.len() >= 5
+                    {
+                        let stream_id = u32::from_be_bytes([
+                            pkt.payload[0],
+                            pkt.payload[1],
+                            pkt.payload[2],
+                            pkt.payload[3],
+                        ]);
+                        let op = pkt.payload[4];
+                        let body = &pkt.payload[5..];
+                        match op {
+                            0x01 => {
+                                let addr = String::from_utf8_lossy(body).to_string();
+                                let dst_port = addr
+                                    .rsplit(':')
+                                    .next()
+                                    .and_then(|p| p.parse::<u16>().ok())
+                                    .unwrap_or(0);
+                                if !eng_relay.evaluate_stream_acl(dst_port) {
+                                    continue;
+                                }
+                                let (tx, mut rx) =
+                                    tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+                                eng_relay.relay_streams.lock().await.insert(stream_id, tx);
+                                let out = out_tx.clone();
+                                let streams_map = eng_relay.relay_streams.clone();
+                                tokio::spawn(async move {
+                                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                                    if let Ok(mut tcp) = tokio::net::TcpStream::connect(&addr).await
+                                    {
+                                        let (mut tcp_r, mut tcp_w) = tcp.split();
+                                        let mut buf = vec![0u8; 16384];
+                                        loop {
+                                            tokio::select! {
+                                                maybe_data = rx.recv() => {
+                                                    let Some(data) = maybe_data else { break; };
+                                                    if tcp_w.write_all(&data).await.is_err() {
+                                                        break;
+                                                    }
+                                                }
+                                                res = tcp_r.read(&mut buf) => {
+                                                    match res {
+                                                        Ok(0) | Err(_) => break,
+                                                        Ok(n) => {
+                                                            let mut frame = Vec::with_capacity(5 + n);
+                                                            frame.extend_from_slice(&stream_id.to_be_bytes());
+                                                            frame.push(0x02);
+                                                            frame.extend_from_slice(&buf[..n]);
+                                                            if let Ok(wp) = oxide_protocol::WirePacket::new(
+                                                                oxide_core::PacketType::HttpProxy,
+                                                                stream_id,
+                                                                bytes::Bytes::from(frame),
+                                                            ) {
+                                                                let _ = out.send((from_node, wp)).await;
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    let mut close_frame = Vec::with_capacity(5);
+                                    close_frame.extend_from_slice(&stream_id.to_be_bytes());
+                                    close_frame.push(0x03);
+                                    if let Ok(wp) = oxide_protocol::WirePacket::new(
+                                        oxide_core::PacketType::HttpProxy,
+                                        stream_id,
+                                        bytes::Bytes::from(close_frame),
+                                    ) {
+                                        let _ = out.send((from_node, wp)).await;
+                                    }
+                                    streams_map.lock().await.remove(&stream_id);
+                                });
+                            }
+                            0x02 => {
+                                if let Some(tx) =
+                                    eng_relay.relay_streams.lock().await.get(&stream_id)
+                                {
+                                    let _ = tx.send(body.to_vec());
+                                }
+                            }
+                            0x03 => {
+                                eng_relay.relay_streams.lock().await.remove(&stream_id);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            });
             info!(
                 "CDN Edge WSS Bridge started for '{}' (provider={})",
                 cdn_cfg_prof.edge_domain, cdn_cfg_prof.cdn_provider
@@ -1172,6 +1274,9 @@ impl IpcHandler for DaemonEngine {
                             let _ = prev.send(());
                         }
                         let remote_addr = format!("127.0.0.1:{remote_port}");
+                        let cdn_tx_arc = self.cdn_out_tx.clone();
+                        let relay_streams_arc = self.relay_streams.clone();
+                        let next_id_arc = self.next_relay_stream_id.clone();
                         tokio::spawn(async move {
                             loop {
                                 tokio::select! {
@@ -1182,6 +1287,9 @@ impl IpcHandler for DaemonEngine {
                                         };
                                         let h = handle.clone();
                                         let r_addr = remote_addr.clone();
+                                        let cdn_slot = cdn_tx_arc.clone();
+                                        let streams_map = relay_streams_arc.clone();
+                                        let id_gen = next_id_arc.clone();
                                         tokio::spawn(async move {
                                             if let Ok((mut send, mut recv)) =
                                                 h.open_bi_stream(peer_id).await
@@ -1201,6 +1309,63 @@ impl IpcHandler for DaemonEngine {
                                                         tokio::io::copy(&mut recv, &mut tcp_w)
                                                     );
                                                 }
+                                            } else if let Some(out) = cdn_slot.load().as_ref().clone() {
+                                                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                                                let sid = id_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+                                                streams_map.lock().await.insert(sid, tx);
+                                                let mut open_frame = Vec::with_capacity(5 + r_addr.len());
+                                                open_frame.extend_from_slice(&sid.to_be_bytes());
+                                                open_frame.push(0x01);
+                                                open_frame.extend_from_slice(r_addr.as_bytes());
+                                                if let Ok(wp) = oxide_protocol::WirePacket::new(
+                                                    oxide_core::PacketType::HttpProxy,
+                                                    sid,
+                                                    bytes::Bytes::from(open_frame),
+                                                ) && out.send((peer_id, wp)).await.is_ok()
+                                                {
+                                                    let (mut tcp_r, mut tcp_w) = client_tcp.split();
+                                                    let mut buf = vec![0u8; 16384];
+                                                    loop {
+                                                        tokio::select! {
+                                                            maybe_data = rx.recv() => {
+                                                                let Some(data) = maybe_data else { break; };
+                                                                if tcp_w.write_all(&data).await.is_err() {
+                                                                    break;
+                                                                }
+                                                            }
+                                                            res = tcp_r.read(&mut buf) => {
+                                                                match res {
+                                                                    Ok(0) | Err(_) => break,
+                                                                    Ok(n) => {
+                                                                        let mut frame = Vec::with_capacity(5 + n);
+                                                                        frame.extend_from_slice(&sid.to_be_bytes());
+                                                                        frame.push(0x02);
+                                                                        frame.extend_from_slice(&buf[..n]);
+                                                                        if let Ok(wp) = oxide_protocol::WirePacket::new(
+                                                                            oxide_core::PacketType::HttpProxy,
+                                                                            sid,
+                                                                            bytes::Bytes::from(frame),
+                                                                        ) && out.send((peer_id, wp)).await.is_err() {
+                                                                            break;
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                let mut close_frame = Vec::with_capacity(5);
+                                                close_frame.extend_from_slice(&sid.to_be_bytes());
+                                                close_frame.push(0x03);
+                                                if let Ok(wp) = oxide_protocol::WirePacket::new(
+                                                    oxide_core::PacketType::HttpProxy,
+                                                    sid,
+                                                    bytes::Bytes::from(close_frame),
+                                                ) {
+                                                    let _ = out.send((peer_id, wp)).await;
+                                                }
+                                                streams_map.lock().await.remove(&sid);
                                             }
                                         });
                                     }
